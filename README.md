@@ -1,11 +1,20 @@
 # FinMCP Eval
 
-**The question this project tests:** On 30 FinanceBench 10-K lookup and calculation questions about
-standard reported metrics, does giving the model an SEC XBRL lookup and a calculator change how many
-it answers correctly?
+A small, auditable benchmark for comparing a language model’s financial answers with and without SEC
+XBRL tools.
 
-Results apply only to that kind of question. Nothing here claims the tools help until the
-evaluation has been run on the chosen 30 questions and graded by hand.
+**Trace the figure. Check the answer.**
+
+> **Results: pending.** No benchmark run has been completed and hand-graded yet, so nothing here says
+> whether the tools change accuracy. Scores appear only after you run the questions and grade every
+> answer yourself.
+
+**The question this project tests:** on 30 FinanceBench 10-K lookup and calculation questions about
+standard reported metrics, does giving the model an SEC XBRL lookup and a calculator change how many
+it answers correctly? Results apply only to that kind of question.
+
+It is a local command-line project. There is no web dashboard: everything is a CSV, a Markdown file or
+plain terminal output that you can read, diff and check.
 
 ## What is compared
 
@@ -21,17 +30,87 @@ seed and the token limit. Answers are graded by hand, blind to the mode. There i
 
 ## Results
 
-Not run yet. Fill this in from `finmcp-eval summarize` after the 30 questions are chosen by the
-rule below, committed, run and hand-graded.
+Pending. After the 30 questions are chosen by the rule below, committed, run and hand-graded, replace
+this section with the Markdown summary from
+`finmcp-eval summarize results/run1.csv --coverage results/coverage.csv --markdown results/run1.summary.md`.
 
-| Setup | Correct |
-| --- | ---: |
-| Model alone | — / 30 |
-| Model with MCP tools | — / 30 |
+| | Model alone | Model with MCP tools |
+| --- | ---: | ---: |
+| **Score** | **— / 30** | **— / 30** |
 
-Paired table, tool use and XBRL coverage: _(paste from `finmcp-eval summarize --coverage ...`)_
+A dash means the answers are not all graded yet. The summary’s “Run details” table records the model,
+model version, settings and run date; add these two lines by hand:
 
-Model: ____ · Model version: ____ · Run date: ____ · Grader(s): ____ · Questions dropped: none
+Grader(s): ____ · Questions dropped: none
+
+## Check a figure
+
+`finmcp-eval fact` looks up one reported figure with the same code the MCP tool uses, and shows where it
+came from. Values are in SEC’s raw units (dollars, not millions) and keep SEC’s sign.
+
+```bash
+uv run --env-file .env finmcp-eval fact --ticker [ticker] --metric revenue --fiscal-year [fiscal year]
+```
+
+The layout below uses placeholders; it is not real output.
+
+```text
+REPORTED FACT
+Metric        Total revenue / net sales (revenue)
+Company       [company name] · [ticker] · CIK [cik]
+Fiscal year   [fiscal year]
+Period        [period start] to [period end]
+Value         [reported value] [unit]
+Source        SEC filing [form] / [accession], filed [filing date]
+Selection     [brief reason this fact matched]
+Confidence    [high or medium]
+XBRL tag      us-gaap:[tag]
+Filing index  [SEC filing index link]
+Data          [SEC Company Facts link]
+```
+
+Balance-sheet figures show `Period  Balance at [period end]`. When the filings disagree, no value is
+chosen:
+
+```text
+AMBIGUOUS FACT
+More than one annual fact matched this metric and period.
+Review the listed filing periods before grading this answer.
+
+Metric        [metric description] ([metric])
+...
+CANDIDATES
+Period                                     Value  Unit  Form    Filed          Accession
+[period start] to [period end]  [reported value]  USD   10-K    [filing date]  [accession]
+[period start] to [period end]  [reported value]  USD   10-K/A  [filing date]  [accession]
+```
+
+`MISSING FACT` lists the tags tried and the fiscal years that do exist. `ERROR` gives the reason, for
+example that SEC could not be reached. `fact` exits with 0 for a reported fact, 1 for ambiguous or
+missing, and 2 for an error. Add `--json` for the raw tool result.
+
+## Reading the output
+
+Every status is a word, so the output reads the same in any terminal, in a log file and with color off.
+`fact` prints one fact block, `coverage` prints one line per lookup with its marker, `run` ends with a
+`FINMCP EVAL · RUN` block that counts answers per mode, and `summarize` prints the run summary below.
+
+| Marker | Meaning |
+| --- | --- |
+| `OK` | One fact matched; its value, period and filing are shown. |
+| `AMBIGUOUS` | Several facts matched and disagree; no value was chosen. Check the filings before grading. |
+| `MISSING` | No 10-K fact matched the metric and fiscal year, or the metric is not supported. |
+| `ERROR` | The lookup or the model call failed; the message says why. |
+| `WARNING` | Something to check, such as a question file without exactly 30 rows. |
+
+Answer status in a run is `Complete` (the reply has a `FINAL ANSWER` line), `No final answer` or
+`Error`. It says nothing about whether the answer is right; only your manual grade does, and it reads
+`Pending` until you grade it.
+
+Color is a light extra: section titles in muted teal (#477A78), `AMBIGUOUS` in brass (#B18A50), and
+`WARNING`, `MISSING` and `ERROR` in muted rust (#A65343). Labels and values keep your terminal’s own
+text color. Color is used only when writing to a terminal. Set `NO_COLOR=1` to turn it off, or
+`FORCE_COLOR=1` to keep it when piping.
 
 ## Project layout
 
@@ -56,8 +135,9 @@ finmcp-eval/
 │   ├── backends.py            # Gemini, plus an optional local Ollama backend
 │   ├── agent.py               # model <-> MCP adapter, tool loop, FINAL ANSWER parsing
 │   ├── questions.py           # question CSV schema and validation
-│   ├── evaluate.py            # the `finmcp-eval` command: validate, run (with resume)
-│   ├── grading.py             # blind grading export/merge and the summary
+│   ├── evaluate.py            # the `finmcp-eval` command: validate, fact, run (with resume)
+│   ├── grading.py             # blind grading export/merge and the run summary (terminal and Markdown)
+│   ├── display.py             # plain-text layout for the terminal: fact blocks, tables, markers
 │   ├── prepare.py             # draft the question list from FinanceBench; XBRL coverage check
 │   └── config.py              # settings from environment variables
 └── tests/                     # pytest; no network, credentials or real model calls
@@ -114,6 +194,9 @@ npx @modelcontextprotocol/inspector@2.12.0 --cli uv run --env-file .env finmcp-s
 # Check the question file (stops on any problem and names the row)
 uv run finmcp-eval validate --questions data/questions.csv
 
+# Look up one figure and see where it came from (see "Check a figure")
+uv run --env-file .env finmcp-eval fact --ticker MMM --metric capital_expenditures --fiscal-year 2018
+
 # XBRL coverage of the chosen questions (uses the metadata columns, not the model)
 uv run --env-file .env finmcp-eval coverage --questions data/questions.csv --out results/coverage.csv
 
@@ -131,8 +214,9 @@ uv run finmcp-eval export-grading results/run1.csv
 #   -> grade results/run1.grading.csv (do not open results/run1.grading-key.csv)
 uv run finmcp-eval merge-grades results/run1.csv
 
-# Summary: counts per mode, paired table, tool use, coverage
-uv run finmcp-eval summarize results/run1.csv --coverage results/coverage.csv
+# Summary: scores per mode (pending until graded), paired table, tool use, coverage.
+# --markdown also writes the summary as a Markdown file, baseline and tools side by side.
+uv run finmcp-eval summarize results/run1.csv --coverage results/coverage.csv --markdown results/run1.summary.md
 ```
 
 In PowerShell, replace the trailing `\` line continuations with a backtick (`` ` ``), or put the command
@@ -294,9 +378,42 @@ The rubric is in [GRADING.md](GRADING.md); grades are `correct`, `incorrect` and
 The key that maps each `grading_id` back to its row is a separate file; leave it closed until you are
 done. `merge-grades` checks every grade and changes nothing if any is invalid.
 
-`summarize` counts grades per mode (ungraded rows are left out and counted separately), prints the
-paired table across the same questions, how often tools mode actually used a tool, and the XBRL
-coverage line.
+`summarize` prints the run summary. Each mode’s score reads `— / 30` until every answer in that mode
+is graded. The layout below uses placeholders; it is not real output.
+
+```text
+FINMCP EVAL · RUN SUMMARY
+
+Model alone           — / 30   [n] of 30 answers not graded yet
+Model with MCP tools  — / 30   [n] of 30 answers not graded yet
+
+Scores are pending until every answer is hand-graded.
+
+GRADES
+                Model alone  Model with MCP tools
+Correct                 [n]                   [n]
+Incorrect               [n]                   [n]
+No answer               [n]                   [n]
+Not graded yet          [n]                   [n]
+Run errors              [n]                   [n]
+
+RUN
+Run ID        [run id]
+Model         gemini · [model] · [model version]
+Results       results/run1.csv
+Tool use      Tools mode called a tool on [n] of [n] questions ([n] calls in all).
+
+QUESTIONS
+Question  Mode        Answer status    Manual grade
+[ID]      Baseline    Complete         Pending
+[ID]      With tools  Complete         Pending
+```
+
+Once both modes have grades, a paired table follows the grades (see below). With `--markdown`, the same
+summary is written as a Markdown file: a score table with the two modes side by side, the paired
+table, a question-by-question table with each mode’s final answer and grade next to each other, and
+the run details. That table shows which mode gave each answer, so read it only after grading from the
+blind sheet.
 
 With 30 questions, a difference of 2 or 3 correct answers between the modes is likely noise. The
 paired table's off-diagonal cells (questions only one mode got right) are what matter. The summary

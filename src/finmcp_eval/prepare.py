@@ -12,10 +12,12 @@ from __future__ import annotations
 
 import csv
 import json
+import sys
 from pathlib import Path
 from typing import Any
 
 from . import config
+from .display import AMBIGUOUS_LINES, STATUS_MARKER, Style, field, format_number, table, unit_label
 from .facts import select_fact
 from .questions import TEMPLATE_COLUMNS, Question
 from .schemas import METRICS
@@ -149,18 +151,43 @@ def coverage(questions: list[Question], out: Path, client: SecClient | None = No
         writer = csv.DictWriter(fh, fieldnames=COVERAGE_COLUMNS)
         writer.writeheader()
         writer.writerows(rows)
-    failed = sum(r["status"] == "error" for r in rows)
-    if failed:
-        print(
-            f"warning: {failed} of {len(rows)} lookups failed with an error (for example, SEC could not be "
-            "reached), so the coverage number below is not final. Fix the cause and run coverage again."
-        )
-    print(
-        f"XBRL coverage: the tool found every needed figure for {full} of {len(questions)} questions.\n"
-        f"Details: {out}. This checks that the figures exist in XBRL; it does not check them against "
-        "the gold answers."
-    )
+    print(coverage_report(rows, len(questions), full, out, Style.for_stream(sys.stdout)))
     return 0
+
+
+def coverage_report(rows: list[dict[str, Any]], n_questions: int, full: int, out: Path, style: Style) -> str:
+    lines = [style.title("FinMCP Eval · XBRL coverage"), ""]
+    lines.append(
+        table(
+            style,
+            ("Question", "Metric", "Fiscal year", "Status", "Value", "Unit", "Period end"),
+            [
+                (r["question_id"], r["metric"], r["fiscal_year"], STATUS_MARKER.get(r["status"], "ERROR"),
+                 format_number(r.get("value")), unit_label(r.get("unit")), r.get("period_end"))
+                for r in rows
+            ],
+            right=(4,),
+            marker_col=3,
+        )
+    )
+    ambiguous = [r for r in rows if r["status"] == "ambiguous"]
+    if ambiguous:
+        ids = ", ".join(sorted({f"{r['question_id']} ({r['metric']} {r['fiscal_year']})" for r in ambiguous}))
+        lines += ["", f"{style.title('Ambiguous fact')}  {style.marker('AMBIGUOUS')}", *AMBIGUOUS_LINES]
+        lines.append(field(style, "Affected", ids))
+    failed = sum(r["status"] == "error" for r in rows)
+    lines.append("")
+    if failed:
+        lines.append(
+            f"{style.marker('WARNING')}  {failed} of {len(rows)} lookups failed with an error (for example, SEC could "
+            "not be reached), so the coverage number below is not final. Fix the cause and run coverage again."
+        )
+    lines.append(field(style, "Covered", f"The tool found every needed figure for {full} of {n_questions} questions."))
+    lines.append(field(style, "Details", out))
+    lines.append(
+        field(style, "Note", "This checks that the figures exist in XBRL; it does not check them against the gold answers.")
+    )
+    return "\n".join(lines)
 
 
 def _coverage_row(client: SecClient, q: Question, metric: str, year: int) -> dict[str, Any]:

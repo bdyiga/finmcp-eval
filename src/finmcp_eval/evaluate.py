@@ -1,10 +1,11 @@
 """Command-line entry point.
 
     finmcp-eval validate --questions data/questions.csv
+    finmcp-eval fact --ticker MMM --metric capital_expenditures --fiscal-year 2018  # check one figure
     finmcp-eval run --questions data/questions.csv --out results/run1.csv    # rerun the same line to resume
     finmcp-eval export-grading results/run1.csv                              # blind, shuffled grading sheet
     finmcp-eval merge-grades results/run1.csv                                # put the grades back
-    finmcp-eval summarize results/run1.csv
+    finmcp-eval summarize results/run1.csv --markdown results/run1.summary.md  # scores pending until graded
     finmcp-eval coverage --questions data/questions.csv --out results/coverage.csv
     finmcp-eval draft-questions --questions-jsonl ... --docs-jsonl ... --out data/questions_draft.csv
 """
@@ -26,7 +27,7 @@ from typing import Any
 
 from mcp import Client
 
-from . import config
+from . import config, display
 from .agent import MAX_TOOL_ROUNDS, AnswerRecord, McpToolExecutor, answer_question, server_parameters
 from .backends import ChatBackend, GeminiBackend, OllamaBackend, QuotaExhausted
 from .questions import Question, QuestionFileError, load_questions
@@ -34,6 +35,7 @@ from .questions import Question, QuestionFileError, load_questions
 log = logging.getLogger("finmcp_eval")
 
 MODES = ("baseline", "tools")
+MODE_LABELS = {"baseline": "Baseline", "tools": "With tools"}
 RESULT_COLUMNS = (
     "run_id",
     "run_date",
@@ -196,7 +198,7 @@ async def run_eval(
         async def run_mode(mode: str, executor: McpToolExecutor | None) -> None:
             pending = [q for q in questions if (q.question_id, mode) not in done]
             for n, q in enumerate(pending, start=1):
-                log.info("[%s] %d/%d %s", mode, n, len(pending), q.question_id)
+                log.info("%-10s  %*d/%d  %s", MODE_LABELS[mode], len(str(len(pending))), n, len(pending), q.question_id)
                 started = time.monotonic()
                 # Only the question text reaches the model. Metadata columns never do.
                 rec = await answer_question(backend, q.question, executor)
@@ -288,6 +290,13 @@ def main(argv: list[str] | None = None) -> int:
     val = sub.add_parser("validate", help="check the question CSV and list any problems")
     val.add_argument("--questions", type=Path, required=True)
 
+    fact = sub.add_parser("fact", help="look up one reported figure and show where it came from")
+    fact.add_argument("--ticker", required=True, help="stock ticker, e.g. MMM")
+    fact.add_argument("--cik", type=int, help="SEC CIK, for a renamed or delisted company; wins over --ticker")
+    fact.add_argument("--metric", required=True, help="a supported metric name (see README)")
+    fact.add_argument("--fiscal-year", type=int, required=True, help="the company's own fiscal year")
+    fact.add_argument("--json", action="store_true", help="print the raw tool result as JSON")
+
     run = sub.add_parser("run", help="run every question in each mode; rerun the same command to resume")
     run.add_argument("--questions", type=Path, required=True, help="question CSV (see README)")
     run.add_argument("--out", type=Path, required=True, help="results CSV; if it exists, the run resumes")
@@ -308,6 +317,7 @@ def main(argv: list[str] | None = None) -> int:
     summ = sub.add_parser("summarize", help="tabulate the manual grades")
     summ.add_argument("results", type=Path)
     summ.add_argument("--coverage", type=Path, help="coverage CSV from `finmcp-eval coverage`, to add one line")
+    summ.add_argument("--markdown", type=Path, help="also write the summary as Markdown to this file")
 
     cov = sub.add_parser("coverage", help="check which questions' figures the XBRL tool can find (uses metadata)")
     cov.add_argument("--questions", type=Path, required=True)
@@ -320,7 +330,9 @@ def main(argv: list[str] | None = None) -> int:
     draft.add_argument("--limit", type=int, default=40, help="how many candidates to list, in file order")
 
     args = parser.parse_args(argv)
-    logging.basicConfig(level=logging.INFO, format="%(levelname)s %(message)s", stream=sys.stderr)
+    handler = logging.StreamHandler(sys.stderr)
+    handler.setFormatter(MarkerFormatter(display.Style.for_stream(sys.stderr)))
+    logging.basicConfig(level=logging.INFO, handlers=[handler], force=True)
     # The HTTP libraries log full request URLs at INFO; keep them quiet.
     for noisy in ("httpx", "httpcore", "google_genai", "mcp"):
         logging.getLogger(noisy).setLevel(logging.WARNING)
@@ -328,28 +340,92 @@ def main(argv: list[str] | None = None) -> int:
     try:
         if args.command == "validate":
             questions, warnings = load_questions(args.questions)
+            style = display.Style.for_stream(sys.stdout)
             for w in warnings:
-                print(f"warning: {w}")
-            print(f"OK: {len(questions)} questions in {args.questions}")
+                print(f"{style.marker('WARNING')}  {w}")
+            n = len(questions)
+            print(f"{style.marker('OK')}  {n} {'question' if n == 1 else 'questions'} in {args.questions}")
             return 0
+        if args.command == "fact":
+            return fact_command(args)
         if args.command == "export-grading":
             return grading.export_grading(args.results, args.sheet, args.key)
         if args.command == "merge-grades":
             return grading.merge_grades(args.results, args.sheet, args.key)
         if args.command == "summarize":
-            return grading.summarize(args.results, args.coverage)
+            return grading.summarize(args.results, args.coverage, markdown=args.markdown)
         if args.command == "coverage":
             questions, _ = load_questions(args.questions)
             return prepare.coverage(questions, args.out)
         if args.command == "draft-questions":
             return prepare.draft_questions(args.questions_jsonl, args.docs_jsonl, args.out, args.limit)
         return _run_command(parser, args)
-    except (QuestionFileError, ResultsFileError, grading.GradingError, prepare.PrepareError) as exc:
-        print(f"error: {exc}", file=sys.stderr)
+    except (
+        QuestionFileError,
+        ResultsFileError,
+        grading.GradingError,
+        prepare.PrepareError,
+        config.ConfigError,
+        FileNotFoundError,
+    ) as exc:
+        print_error(exc)
         return 2
-    except (config.ConfigError, FileNotFoundError) as exc:
-        print(f"error: {exc}", file=sys.stderr)
+
+
+def print_error(exc: BaseException | str) -> None:
+    print(f"{display.Style.for_stream(sys.stderr).marker('ERROR')}  {exc}", file=sys.stderr)
+
+
+class MarkerFormatter(logging.Formatter):
+    """Progress lines stay plain; warnings and errors start with a WARNING or ERROR marker."""
+
+    def __init__(self, style: display.Style) -> None:
+        super().__init__("%(message)s")
+        self.style = style
+
+    def format(self, record: logging.LogRecord) -> str:
+        text = super().format(record)
+        if record.levelno >= logging.ERROR:
+            return f"{self.style.marker('ERROR')}  {text}"
+        if record.levelno >= logging.WARNING:
+            return f"{self.style.marker('WARNING')}  {text}"
+        return text
+
+
+def fact_command(args: argparse.Namespace, client: Any = None) -> int:
+    """Look up one figure with the same code the MCP tool uses. Exit 0 = OK, 1 = ambiguous or missing."""
+    from pydantic import ValidationError
+
+    from .schemas import FactArgs
+    from .sec import SecClient, SecError
+    from .server import find_fact
+
+    try:
+        fact_args = FactArgs.model_validate(
+            {"ticker": args.ticker, "metric": args.metric, "fiscal_year": args.fiscal_year, "cik": args.cik}
+        )
+    except ValidationError as exc:
+        problems = "; ".join(f"{'.'.join(map(str, e['loc']))}: {e['msg']}" for e in exc.errors()[:5])
+        print_error(f"invalid arguments: {problems}")
         return 2
+    if client is None:
+        client = SecClient(config.sec_user_agent(), config.cache_dir(), cache_ttl_days=config.cache_ttl_days())
+    try:
+        result = find_fact(client, fact_args)
+    except SecError as exc:
+        result = {
+            "status": "error",
+            "message": str(exc),
+            "ticker": fact_args.ticker,
+            "cik": args.cik,
+            "metric": args.metric,
+            "fiscal_year": args.fiscal_year,
+        }
+    if args.json:
+        print(json.dumps(result, indent=2, default=str))
+    else:
+        print(display.fact_block(result, display.Style.for_stream(sys.stdout)))
+    return {"ok": 0, "ambiguous": 1, "not_found": 1}.get(result["status"], 2)
 
 
 def _run_command(parser: argparse.ArgumentParser, args: argparse.Namespace) -> int:
@@ -368,10 +444,9 @@ def _run_command(parser: argparse.ArgumentParser, args: argparse.Namespace) -> i
     try:
         counts = asyncio.run(run_eval(questions, modes, backend, args.out))
     except QuotaExhausted as exc:
-        print(
-            f"stopped: {exc}\nThe model API is still refusing requests (rate limit or daily quota). "
-            f"Every finished row is saved in {args.out}. Run the same command again later to resume.",
-            file=sys.stderr,
+        print_error(
+            f"Stopped: {exc}\nThe model API is still refusing requests (rate limit or daily quota). "
+            f"Every finished row is saved in {args.out}. Run the same command again later to resume."
         )
         return EXIT_QUOTA
     log.info(
@@ -383,8 +458,42 @@ def _run_command(parser: argparse.ArgumentParser, args: argparse.Namespace) -> i
     )
     if counts["errors"]:
         log.warning("rows with errors are retried when you run the same command again")
-    print(args.out)
+    print(run_block(read_results(args.out), args.out, display.Style.for_stream(sys.stdout)))
     return 0
+
+
+def answer_status(row: dict[str, str]) -> str:
+    """Complete, No final answer, or Error. Says nothing about whether the answer is right."""
+    if row.get("error"):
+        return "Error"
+    return "Complete" if row.get("final_answer") else "No final answer"
+
+
+def run_block(rows: list[dict[str, str]], out: Path, style: display.Style) -> str:
+    """What a run produced, per mode. Grades are always pending here: grading happens by hand later."""
+    first = rows[0] if rows else {}
+    model = " · ".join(p for p in (first.get("backend"), first.get("model"), first.get("model_version")) if p)
+    table_rows = []
+    for mode in MODES:
+        statuses = [answer_status(r) for r in rows if r["mode"] == mode]
+        if statuses:
+            table_rows.append(
+                (MODE_LABELS[mode], statuses.count("Complete"), statuses.count("No final answer"),
+                 statuses.count("Error"), len(statuses))
+            )
+    lines = [
+        style.title("FinMCP Eval · Run"),
+        "",
+        display.field(style, "Run", first.get("run_id")),
+        display.field(style, "Model", model),
+        display.field(style, "Results", out),
+        "",
+        display.table(style, ("Mode", "Complete", "No final answer", "Error", "Total"), table_rows,
+                      right=(1, 2, 3, 4)),
+        "",
+        display.field(style, "Grades", f"Pending. Next: finmcp-eval export-grading {out}"),
+    ]
+    return "\n".join(lines)
 
 
 if __name__ == "__main__":
