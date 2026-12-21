@@ -85,14 +85,14 @@ class Style:
             code = _BASIC[name]
         return f"\033[{'1;' if bold else ''}{code}m{text}\033[0m"
 
-    def title(self, text: str) -> str:
+    def title(self, text: str, color: str = "teal") -> str:
         """A section title in capitals. A " · " separator is drawn in brass."""
         text = text.upper()
         if not self.color:
             return text
         parts = text.split(" · ")
         dot = self.paint(" · ", "brass")
-        return dot.join(self.paint(p, "teal", bold=True) for p in parts)
+        return dot.join(self.paint(p, color, bold=True) for p in parts)
 
     def label(self, text: str) -> str:
         """Labels stay in the terminal's own text color, which keeps contrast high on light and dark themes."""
@@ -228,7 +228,8 @@ def fact_block(result: dict[str, Any], style: Style | None = None) -> str:
     marker = STATUS_MARKER.get(status, "ERROR")
     title = {"OK": "Reported fact", "AMBIGUOUS": "Ambiguous fact", "MISSING": "Missing fact"}.get(marker, "Error")
     # The title names the state (REPORTED FACT, AMBIGUOUS FACT, MISSING FACT or ERROR), so it reads without color.
-    out = [s.title(title) if marker != "ERROR" else s.marker("ERROR")]
+    # Its color follows the marker: teal for a reported fact, brass when ambiguous, rust when missing.
+    out = [s.title(title, _MARKER_COLOR[marker]) if marker != "ERROR" else s.marker("ERROR")]
 
     if marker == "AMBIGUOUS":
         out += [*AMBIGUOUS_LINES, ""]

@@ -149,6 +149,13 @@ def test_ambiguous_fact_block_lists_candidates_and_no_value():
     assert "1,200" in text and "1,250" in text and "10-K/A" in text
 
 
+def test_fact_titles_take_the_marker_color(monkeypatch):
+    s = Style(color=True, truecolor=True)
+    assert "38;2;71;122;120" in fact_block(select_fact(doc(), "revenue", 2023, ticker="TEST"), s).splitlines()[0]
+    assert "38;2;177;138;80" in fact_block(select_fact(doc(), "revenue", 2024, ticker="TEST"), s).splitlines()[0]
+    assert "38;2;166;83;67" in fact_block(select_fact(doc(), "inventory", 2023, ticker="TEST"), s).splitlines()[0]
+
+
 def test_missing_and_error_blocks():
     missing = fact_block(select_fact(doc(), "inventory", 2023, ticker="TEST"))
     assert missing.startswith("MISSING FACT\nNo 10-K fact matched")
