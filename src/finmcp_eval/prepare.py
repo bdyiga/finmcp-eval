@@ -149,6 +149,12 @@ def coverage(questions: list[Question], out: Path, client: SecClient | None = No
         writer = csv.DictWriter(fh, fieldnames=COVERAGE_COLUMNS)
         writer.writeheader()
         writer.writerows(rows)
+    failed = sum(r["status"] == "error" for r in rows)
+    if failed:
+        print(
+            f"warning: {failed} of {len(rows)} lookups failed with an error (for example, SEC could not be "
+            "reached), so the coverage number below is not final. Fix the cause and run coverage again."
+        )
     print(
         f"XBRL coverage: the tool found every needed figure for {full} of {len(questions)} questions.\n"
         f"Details: {out}. This checks that the figures exist in XBRL; it does not check them against "

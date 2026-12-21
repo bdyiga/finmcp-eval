@@ -417,7 +417,9 @@ def test_coverage_uses_metadata_and_cik_fallback(tmp_path, make_sec_client, cale
     sec, _ = make_sec_client(calendar_doc)
     out = tmp_path / "coverage.csv"
     assert coverage(qs, out, client=sec) == 0
-    assert "every needed figure for 2 of 4 questions" in capsys.readouterr().out
+    printed = capsys.readouterr().out
+    assert "every needed figure for 2 of 4 questions" in printed
+    assert "1 of 5 lookups failed with an error" in printed
     rows = list(csv.DictReader(out.open(encoding="utf-8")))
     status = {(r["question_id"], r["fiscal_year"]): r["status"] for r in rows}
     assert status == {("q1", "2023"): "ok", ("q1", "2024"): "ok", ("q2", "2024"): "ok", ("q3", "2023"): "error", ("q4", "2023"): "not_found"}

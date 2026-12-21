@@ -126,3 +126,15 @@ async def test_cik_over_mcp(make_sec_client, calendar_doc):
 def test_invalid_cik_rejected(cik):
     with pytest.raises(ValueError):
         FactArgs(ticker="TEST", metric="revenue", fiscal_year=2023, cik=cik)
+
+
+def test_network_failure_is_not_reported_as_unknown_ticker(make_sec_client):
+    import httpx
+
+    def down(request):
+        raise httpx.ConnectError("blocked")
+
+    sec, _ = make_sec_client(handler=down)
+    with pytest.raises(SecError) as e:
+        find_fact(sec, FactArgs(ticker="MMM", metric="revenue", fiscal_year=2018))
+    assert "ConnectError" in str(e.value) and "pass its CIK" not in str(e.value)

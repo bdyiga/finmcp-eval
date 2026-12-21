@@ -28,7 +28,7 @@ from .schemas import (
     Metric,
     Operation,
 )
-from .sec import SecClient, SecError
+from .sec import SecClient, SecError, TickerNotFound
 
 log = logging.getLogger("finmcp_eval.server")
 
@@ -67,7 +67,7 @@ def find_fact(client: SecClient, args: FactArgs) -> dict[str, Any]:
     else:
         try:
             cik, _title = client.lookup_cik(args.ticker)
-        except SecError as exc:
+        except TickerNotFound as exc:
             raise SecError(
                 f"{exc}. SEC's list covers current tickers only; if the company was renamed, "
                 "acquired or delisted, pass its CIK."

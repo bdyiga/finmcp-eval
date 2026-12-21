@@ -41,6 +41,10 @@ class SecError(RuntimeError):
     """A user-facing error. Messages contain no secrets."""
 
 
+class TickerNotFound(SecError):
+    """The ticker is not in SEC's current ticker list."""
+
+
 class SecClient:
     def __init__(
         self,
@@ -85,7 +89,7 @@ class SecClient:
         try:
             return self._ticker_map[ticker]
         except KeyError:
-            raise SecError(f"ticker {ticker} was not found in SEC's company ticker list") from None
+            raise TickerNotFound(f"ticker {ticker} was not found in SEC's company ticker list") from None
 
     def company_facts(self, cik: int) -> dict[str, Any]:
         if not isinstance(cik, int) or isinstance(cik, bool) or not 0 < cik < 10**10:
