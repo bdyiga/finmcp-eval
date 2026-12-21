@@ -43,7 +43,12 @@ def calculate(args: CalculateArgs) -> dict[str, Any]:
 
     if not math.isfinite(result):
         raise CalculationError("result is not a finite number")
-    return {"operation": op, "operands": xs, "result": result, "expression": expr}
+    out: dict[str, Any] = {"operation": op, "operands": xs, "result": result, "expression": expr}
+    if args.round_to is not None:
+        out["unrounded_result"] = result
+        out["result"] = round(result, args.round_to)
+        out["rounded_to"] = args.round_to
+    return out
 
 
 def _nonzero(x: float, what: str) -> None:

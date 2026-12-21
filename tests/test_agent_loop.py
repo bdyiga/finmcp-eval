@@ -11,8 +11,8 @@ from google.genai import types
 from mcp import Client
 
 from finmcp_eval import server
-from finmcp_eval.agent import SYSTEM_INSTRUCTION, McpToolExecutor, answer_question
-from finmcp_eval.backends import BackendError, GeminiBackend, ModelTurn, ToolCall
+from finmcp_eval.agent import MAX_TOOL_ROUNDS, SYSTEM_INSTRUCTION, McpToolExecutor, answer_question, parse_final_answer
+from finmcp_eval.backends import BackendError, GeminiBackend, ModelTurn, QuotaExhausted, ToolCall
 from finmcp_eval.config import GenerationSettings
 
 SETTINGS = GenerationSettings(temperature=0.0, max_output_tokens=512, seed=7)
@@ -143,6 +143,68 @@ async def test_tool_round_limit(connect):
     async with connect() as executor:
         rec = await answer_question(backend, "q", executor)
     assert rec.error == "tool_round_limit"
+    assert len(rec.tool_calls) == MAX_TOOL_ROUNDS  # Stopped; the extra turns were never run.
+    assert len(backend.turns) == 20 - (MAX_TOOL_ROUNDS + 1)
+
+
+async def test_several_calls_in_one_response_are_all_dispatched(connect):
+    backend = ScriptedBackend(
+        [
+            ModelTurn(
+                "",
+                [
+                    ToolCall("get_financial_fact", {"ticker": "TEST", "metric": "revenue", "fiscal_year": 2023}, id="a"),
+                    ToolCall("get_financial_fact", {"ticker": "TEST", "metric": "revenue", "fiscal_year": 2024}, id="b"),
+                    ToolCall("delete_files", {}, id="c"),
+                ],
+            ),
+            ModelTurn("Growth was 20%.\nFINAL ANSWER: 20 percent", []),
+        ]
+    )
+    async with connect() as executor:
+        rec = await answer_question(backend, "q", executor)
+    assert [t.ok for t in rec.tool_calls] == [True, True, False]
+    assert [t.result["value"] for t in rec.tool_calls[:2]] == [1000, 1200]
+    # All three results go back to the model in one message, in order, matched by call.
+    assert [c.id for c, _ in backend.tool_results[0]] == ["a", "b", "c"]
+    assert rec.final_answer == "20 percent"
+
+
+async def test_baseline_never_dispatches_a_tool_request():
+    backend = ScriptedBackend([ModelTurn("", [ToolCall("calculate", {"operation": "add", "operands": [1, 1]})])])
+    rec = await answer_question(backend, "q", None)
+    assert rec.error == "unexpected_tool_call" and rec.tool_calls == []
+    assert backend.tool_results == []
+
+
+@pytest.mark.parametrize(
+    "text,expected",
+    [
+        ("Revenue grew.\nFINAL ANSWER: 30.8 percent", "30.8 percent"),
+        ("**FINAL ANSWER:** 1577 USD millions", "1577 USD millions"),
+        ("final answer: unknown", "UNKNOWN"),
+        ("FINAL ANSWER: 1\nOn reflection...\nFINAL ANSWER: 2 USD", "2 USD"),
+        ("The answer is USD 1,577 million.", ""),
+        ("", ""),
+    ],
+)
+def test_parse_final_answer(text, expected):
+    assert parse_final_answer(text) == expected
+
+
+async def test_final_answer_is_recorded_with_full_text():
+    backend = ScriptedBackend([ModelTurn("From the cash flow statement.\nFINAL ANSWER: UNKNOWN", [])])
+    rec = await answer_question(backend, "q", None)
+    assert rec.final_answer == "UNKNOWN" and rec.answer.startswith("From the cash flow")
+
+
+async def test_quota_exhaustion_stops_instead_of_writing_an_error():
+    class Quota(ScriptedBackend):
+        async def generate(self, conv):
+            raise QuotaExhausted("Gemini API error 429")
+
+    with pytest.raises(QuotaExhausted):
+        await answer_question(Quota([]), "q", None)
 
 
 async def test_verify_tools_fails_closed_on_unexpected_tools():
@@ -183,7 +245,8 @@ class FakeGenai:
 
 def model_response(*parts: types.Part) -> types.GenerateContentResponse:
     return types.GenerateContentResponse(
-        candidates=[types.Candidate(content=types.Content(role="model", parts=list(parts)))]
+        candidates=[types.Candidate(content=types.Content(role="model", parts=list(parts)))],
+        model_version="gemini-test-001",
     )
 
 
@@ -197,7 +260,9 @@ async def test_gemini_adapter_round_trip(connect):
                     )
                 )
             ),
-            model_response(types.Part(text="thinking...", thought=True), types.Part(text="USD 6,100 total assets.")),
+            model_response(
+                types.Part(text="thinking...", thought=True), types.Part(text="USD 6,100 total assets.\nFINAL ANSWER: 6100 USD")
+            ),
         ]
     )
     backend = GeminiBackend("gemini-test", SETTINGS, client=fake)
@@ -205,7 +270,8 @@ async def test_gemini_adapter_round_trip(connect):
         rec = await answer_question(backend, "What were total assets in FY2024?", executor)
 
     assert rec.error is None
-    assert rec.answer == "USD 6,100 total assets."  # Thought parts are excluded.
+    assert rec.answer == "USD 6,100 total assets.\nFINAL ANSWER: 6100 USD"  # Thought parts are excluded.
+    assert rec.final_answer == "6100 USD" and rec.model_version == "gemini-test-001"
     assert rec.tool_calls[0].result["value"] == 6100
 
     config = fake.requests[0]["config"]
@@ -250,6 +316,23 @@ async def test_gemini_api_errors_become_row_errors(monkeypatch):
     fake = FakeGenai([err])
     rec = await answer_question(GeminiBackend("m", SETTINGS, client=fake), "q", None)
     assert rec.error == "backend_error" and "400" in rec.error_message
+
+    # A 429 that outlasts the retries stops the run (QuotaExhausted) instead of becoming a row error.
+    waits: list[float] = []
+
+    async def record_sleep(s):
+        waits.append(s)
+
+    monkeypatch.setattr("finmcp_eval.backends.asyncio.sleep", record_sleep)
+    hint = genai_errors.APIError(
+        429,
+        {"error": {"code": 429, "message": "quota", "status": "RESOURCE_EXHAUSTED",
+                   "details": [{"@type": "type.googleapis.com/google.rpc.RetryInfo", "retryDelay": "33s"}]}},
+    )
+    fake = FakeGenai([hint] * 4)
+    with pytest.raises(QuotaExhausted):
+        await answer_question(GeminiBackend("m", SETTINGS, client=fake), "q", None)
+    assert len(fake.requests) == 4 and waits == [33.0, 33.0, 33.0]  # Honors Gemini's retryDelay.
 
 
 def test_backend_error_is_runtime_error():

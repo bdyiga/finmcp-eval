@@ -1,7 +1,12 @@
 """Command-line entry point.
 
-    finmcp-eval run --questions data/questions.csv           # both modes, every question once
-    finmcp-eval summarize results/results_<timestamp>.csv    # after hand grading
+    finmcp-eval validate --questions data/questions.csv
+    finmcp-eval run --questions data/questions.csv --out results/run1.csv    # rerun the same line to resume
+    finmcp-eval export-grading results/run1.csv                              # blind, shuffled grading sheet
+    finmcp-eval merge-grades results/run1.csv                                # put the grades back
+    finmcp-eval summarize results/run1.csv
+    finmcp-eval coverage --questions data/questions.csv --out results/coverage.csv
+    finmcp-eval draft-questions --questions-jsonl ... --docs-jsonl ... --out data/questions_draft.csv
 """
 
 from __future__ import annotations
@@ -11,6 +16,8 @@ import asyncio
 import csv
 import json
 import logging
+import os
+import secrets
 import sys
 import time
 from datetime import datetime, timezone
@@ -20,37 +27,43 @@ from typing import Any
 from mcp import Client
 
 from . import config
-from .agent import AnswerRecord, McpToolExecutor, answer_question, server_parameters
-from .backends import ChatBackend, GeminiBackend, OllamaBackend
+from .agent import MAX_TOOL_ROUNDS, AnswerRecord, McpToolExecutor, answer_question, server_parameters
+from .backends import ChatBackend, GeminiBackend, OllamaBackend, QuotaExhausted
 from .questions import Question, QuestionFileError, load_questions
 
 log = logging.getLogger("finmcp_eval")
 
-MODES = ("no_tools", "with_tools")
-GRADES = ("correct", "incorrect")
+MODES = ("baseline", "tools")
 RESULT_COLUMNS = (
+    "run_id",
+    "run_date",
     "question_id",
     "question_type",
-    "ticker",
-    "metric",
-    "fiscal_year",
     "question",
     "correct_answer",
+    "answer_unit",
     "mode",
     "backend",
     "model",
-    "temperature",
-    "seed",
-    "model_answer",
-    "tool_calls_json",
+    "model_version",
+    "settings",
+    "answer",
+    "final_answer",
+    "used_tools",
     "num_tool_calls",
+    "tool_calls",
+    "tool_results",
     "error",
     "error_message",
     "latency_seconds",
-    "run_timestamp",
     "manual_grade",
     "grader_notes",
 )
+EXIT_QUOTA = 3
+
+
+class ResultsFileError(ValueError):
+    pass
 
 
 def make_backend(name: str) -> ChatBackend:
@@ -65,69 +78,185 @@ def make_backend(name: str) -> ChatBackend:
     return OllamaBackend(config.ollama_model(), settings, host=config.ollama_host())
 
 
-async def run_eval(
-    questions: list[Question], modes: list[str], backend: ChatBackend, out_path: Path
-) -> int:
-    """Run each question once per mode, writing one CSV row per (question, mode) as it goes."""
-    out_path.parent.mkdir(parents=True, exist_ok=True)
-    settings = config.generation_settings()
-    run_ts = datetime.now(timezone.utc).isoformat(timespec="seconds")
-    errors = 0
+def settings_text(settings: config.GenerationSettings) -> str:
+    """The generation settings, as one JSON string. Must match exactly to resume a run."""
+    return json.dumps(
+        {
+            "temperature": settings.temperature,
+            "max_output_tokens": settings.max_output_tokens,
+            "seed": settings.seed,
+            "max_tool_rounds": MAX_TOOL_ROUNDS,
+        },
+        sort_keys=True,
+    )
 
-    async def run_mode(mode: str, executor: McpToolExecutor | None, writer: csv.DictWriter, fh: Any) -> None:
-        nonlocal errors
-        for n, q in enumerate(questions, start=1):
-            log.info("[%s] %d/%d %s", mode, n, len(questions), q.question_id)
-            started = time.monotonic()
-            rec = await answer_question(backend, q.question, executor)
-            errors += rec.error is not None
-            writer.writerow(_row(q, mode, backend, settings, rec, time.monotonic() - started, run_ts))
+
+# ---------------------------------------------------------------------------
+# Results file: read, resume, write
+# ---------------------------------------------------------------------------
+
+
+def read_results(path: Path) -> list[dict[str, str]]:
+    with path.open(newline="", encoding="utf-8") as fh:
+        reader = csv.DictReader(fh)
+        if tuple(reader.fieldnames or ()) != RESULT_COLUMNS:
+            raise ResultsFileError(
+                f"{path} does not have the expected results columns; it may be from an older version "
+                "of this project. Use a new --out file."
+            )
+        return list(reader)
+
+
+def write_results_atomic(path: Path, rows: list[dict[str, Any]]) -> None:
+    """Write the whole results file to a temp file, then replace the original in one step."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_name(f".{path.name}.{secrets.token_hex(4)}.tmp")
+    try:
+        with tmp.open("w", newline="", encoding="utf-8") as fh:
+            writer = csv.DictWriter(fh, fieldnames=RESULT_COLUMNS)
+            writer.writeheader()
+            writer.writerows(rows)
             fh.flush()
+            os.fsync(fh.fileno())
+        os.replace(tmp, path)
+    except BaseException:
+        tmp.unlink(missing_ok=True)
+        raise
 
-    with out_path.open("w", newline="", encoding="utf-8") as fh:
+
+def prepare_resume(
+    out_path: Path, questions: list[Question], backend: ChatBackend, settings: str
+) -> tuple[str, list[dict[str, str]], int]:
+    """Return (run_id, rows to keep, number of error rows dropped for retry).
+
+    Rows that finished without an error are kept. Rows with an error are dropped so they run again.
+    A file made with another model, backend or settings, or for different question text, is refused.
+    """
+    if not out_path.exists():
+        return _new_run_id(), [], 0
+    rows = read_results(out_path)
+    by_id = {q.question_id: q for q in questions}
+    keep, dropped = [], 0
+    for i, r in enumerate(rows, start=2):
+        if (r["backend"], r["model"], r["settings"]) != (backend.name, backend.model, settings):
+            raise ResultsFileError(
+                f"{out_path} row {i} was made with backend={r['backend']} model={r['model']} "
+                f"settings={r['settings']}; this run uses backend={backend.name} model={backend.model} "
+                f"settings={settings}. Both modes must use the same model and settings: use a new --out file."
+            )
+        q = by_id.get(r["question_id"])
+        if q is not None and q.question != r["question"]:
+            raise ResultsFileError(
+                f"{out_path} row {i}: the text of question {r['question_id']} has changed since this run "
+                "started. Use a new --out file."
+            )
+        if r["error"]:
+            dropped += 1
+        else:
+            keep.append(r)
+    run_ids = {r["run_id"] for r in rows if r["run_id"]}
+    if len(run_ids) > 1:
+        raise ResultsFileError(f"{out_path} mixes several run_ids: {sorted(run_ids)}")
+    return (run_ids.pop() if run_ids else _new_run_id()), keep, dropped
+
+
+def _new_run_id() -> str:
+    return f"{datetime.now(timezone.utc):%Y%m%dT%H%M%SZ}-{secrets.token_hex(3)}"
+
+
+# ---------------------------------------------------------------------------
+# Running the evaluation
+# ---------------------------------------------------------------------------
+
+
+async def run_eval(
+    questions: list[Question],
+    modes: list[str],
+    backend: ChatBackend,
+    out_path: Path,
+    *,
+    server_params: Any = None,
+) -> dict[str, int]:
+    """Run each pending (question, mode) pair once, appending one row as soon as it finishes.
+
+    Returns counts: done (already finished before this run), ran, errors, retried.
+    Raises QuotaExhausted if the model API keeps refusing; finished rows are already saved.
+    """
+    settings = settings_text(config.generation_settings())
+    run_id, keep, dropped = prepare_resume(out_path, questions, backend, settings)
+    done = {(r["question_id"], r["mode"]) for r in keep}
+    write_results_atomic(out_path, keep)  # Drops error rows so they are retried below.
+    if keep or dropped:
+        log.info("resuming %s: %d rows already done, %d error rows will be retried", out_path, len(keep), dropped)
+
+    counts = {"done": len(keep), "ran": 0, "errors": 0, "retried": dropped}
+    with out_path.open("a", newline="", encoding="utf-8") as fh:
         writer = csv.DictWriter(fh, fieldnames=RESULT_COLUMNS)
-        writer.writeheader()
-        if "no_tools" in modes:
-            await run_mode("no_tools", None, writer, fh)
-        if "with_tools" in modes:
-            async with Client(server_parameters(), read_timeout_seconds=180) as client:
-                executor = McpToolExecutor(client)
-                await executor.verify_tools()
-                await run_mode("with_tools", executor, writer, fh)
-    if isinstance(backend, OllamaBackend):
-        await backend.aclose()
-    return errors
+
+        async def run_mode(mode: str, executor: McpToolExecutor | None) -> None:
+            pending = [q for q in questions if (q.question_id, mode) not in done]
+            for n, q in enumerate(pending, start=1):
+                log.info("[%s] %d/%d %s", mode, n, len(pending), q.question_id)
+                started = time.monotonic()
+                # Only the question text reaches the model. Metadata columns never do.
+                rec = await answer_question(backend, q.question, executor)
+                writer.writerow(_row(run_id, q, mode, backend, settings, rec, time.monotonic() - started))
+                fh.flush()
+                os.fsync(fh.fileno())
+                counts["ran"] += 1
+                counts["errors"] += rec.error is not None
+
+        try:
+            if "baseline" in modes:
+                await run_mode("baseline", None)  # No MCP server is started for baseline.
+            if "tools" in modes and any((q.question_id, "tools") not in done for q in questions):
+                params = server_params or server_parameters()
+                async with Client(params, read_timeout_seconds=180) as client:
+                    executor = McpToolExecutor(client)
+                    await executor.verify_tools()
+                    await run_mode("tools", executor)
+        finally:
+            if isinstance(backend, OllamaBackend):
+                await backend.aclose()
+    return counts
 
 
 def _row(
+    run_id: str,
     q: Question,
     mode: str,
     backend: ChatBackend,
-    settings: config.GenerationSettings,
+    settings: str,
     rec: AnswerRecord,
     latency: float,
-    run_ts: str,
 ) -> dict[str, Any]:
+    tools_mode = mode == "tools"
     row = {
+        "run_id": run_id,
+        "run_date": datetime.now(timezone.utc).isoformat(timespec="seconds"),
         "question_id": q.question_id,
         "question_type": q.question_type,
-        "ticker": q.ticker,
-        "metric": ";".join(q.metrics),
-        "fiscal_year": ";".join(map(str, q.fiscal_years)),
         "question": q.question,
         "correct_answer": q.correct_answer,
+        "answer_unit": q.answer_unit,
         "mode": mode,
         "backend": backend.name,
         "model": backend.model,
-        "temperature": settings.temperature,
-        "seed": settings.seed,
-        "model_answer": rec.answer,
-        "tool_calls_json": json.dumps([t.as_dict() for t in rec.tool_calls], default=str) if mode == "with_tools" else "",
-        "num_tool_calls": len(rec.tool_calls) if mode == "with_tools" else "",
+        "model_version": rec.model_version,
+        "settings": settings,
+        "answer": rec.answer,
+        "final_answer": rec.final_answer,
+        "used_tools": str(bool(rec.tool_calls)).lower(),
+        "num_tool_calls": len(rec.tool_calls),
+        "tool_calls": json.dumps([{"name": t.name, "args": t.args, "ok": t.ok} for t in rec.tool_calls], default=str)
+        if tools_mode
+        else "",
+        "tool_results": json.dumps([t.result if t.ok else {"error": t.error} for t in rec.tool_calls], default=str)
+        if tools_mode
+        else "",
         "error": rec.error or "",
         "error_message": rec.error_message or "",
         "latency_seconds": f"{latency:.2f}",
-        "run_timestamp": run_ts,
         "manual_grade": "",
         "grader_notes": "",
     }
@@ -143,47 +272,52 @@ def csv_safe(value: Any) -> Any:
     return value
 
 
-def summarize(path: Path) -> int:
-    import pandas as pd
-
-    df = pd.read_csv(path, dtype=str, keep_default_na=False)
-    grades = df["manual_grade"].str.strip().str.lower()
-    bad = df[~grades.isin(GRADES)]
-    if len(bad):
-        print(
-            f"{len(bad)} of {len(df)} rows have no valid manual_grade (expected one of {GRADES}). "
-            "Finish hand grading before summarizing.",
-            file=sys.stderr,
-        )
-        return 1
-    df["is_correct"] = grades.eq("correct")
-    table = (
-        df.groupby(["mode", "question_type"])["is_correct"].agg(correct="sum", total="count").reset_index()
-    )
-    overall = df.groupby("mode")["is_correct"].agg(correct="sum", total="count").reset_index()
-    overall["question_type"] = "all"
-    table = pd.concat([table, overall], ignore_index=True)
-    table["accuracy"] = (table["correct"] / table["total"]).map("{:.1%}".format)
-    print("| Mode | Question type | Correct | Total | Accuracy |")
-    print("|---|---|---|---|---|")
-    for r in table.sort_values(["mode", "question_type"]).itertuples():
-        print(f"| {r.mode} | {r.question_type} | {r.correct} | {r.total} | {r.accuracy} |")
-    return 0
+# ---------------------------------------------------------------------------
+# CLI
+# ---------------------------------------------------------------------------
 
 
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(prog="finmcp-eval", description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    from . import grading, prepare
+
+    parser = argparse.ArgumentParser(
+        prog="finmcp-eval", description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
+    )
     sub = parser.add_subparsers(dest="command", required=True)
 
-    run = sub.add_parser("run", help="run every question once in each mode")
+    val = sub.add_parser("validate", help="check the question CSV and list any problems")
+    val.add_argument("--questions", type=Path, required=True)
+
+    run = sub.add_parser("run", help="run every question in each mode; rerun the same command to resume")
     run.add_argument("--questions", type=Path, required=True, help="question CSV (see README)")
-    run.add_argument("--out", type=Path, help="results CSV (default: results/results_<UTC timestamp>.csv)")
-    run.add_argument("--modes", default=",".join(MODES), help="comma-separated subset of: no_tools,with_tools")
+    run.add_argument("--out", type=Path, required=True, help="results CSV; if it exists, the run resumes")
+    run.add_argument("--modes", default=",".join(MODES), help="comma-separated subset of: baseline,tools")
     run.add_argument("--backend", choices=("gemini", "ollama"), default="gemini")
     run.add_argument("--limit", type=int, help="only the first N questions (for a quick trial)")
 
-    summ = sub.add_parser("summarize", help="tabulate hand grades in a results CSV")
+    exp = sub.add_parser("export-grading", help="write a shuffled grading sheet with no mode or tool columns")
+    exp.add_argument("results", type=Path)
+    exp.add_argument("--sheet", type=Path, help="default: <results>.grading.csv")
+    exp.add_argument("--key", type=Path, help="default: <results>.grading-key.csv (do not open while grading)")
+
+    mrg = sub.add_parser("merge-grades", help="copy grades from the grading sheet into the results CSV")
+    mrg.add_argument("results", type=Path)
+    mrg.add_argument("--sheet", type=Path)
+    mrg.add_argument("--key", type=Path)
+
+    summ = sub.add_parser("summarize", help="tabulate the manual grades")
     summ.add_argument("results", type=Path)
+    summ.add_argument("--coverage", type=Path, help="coverage CSV from `finmcp-eval coverage`, to add one line")
+
+    cov = sub.add_parser("coverage", help="check which questions' figures the XBRL tool can find (uses metadata)")
+    cov.add_argument("--questions", type=Path, required=True)
+    cov.add_argument("--out", type=Path, required=True)
+
+    draft = sub.add_parser("draft-questions", help="apply the selection rule to the FinanceBench files")
+    draft.add_argument("--questions-jsonl", type=Path, required=True, help="financebench_open_source.jsonl")
+    draft.add_argument("--docs-jsonl", type=Path, required=True, help="financebench_document_information.jsonl")
+    draft.add_argument("--out", type=Path, required=True)
+    draft.add_argument("--limit", type=int, default=40, help="how many candidates to list, in file order")
 
     args = parser.parse_args(argv)
     logging.basicConfig(level=logging.INFO, format="%(levelname)s %(message)s", stream=sys.stderr)
@@ -191,33 +325,65 @@ def main(argv: list[str] | None = None) -> int:
     for noisy in ("httpx", "httpcore", "google_genai", "mcp"):
         logging.getLogger(noisy).setLevel(logging.WARNING)
 
-    if args.command == "summarize":
-        return summarize(args.results)
-
-    modes = [m.strip() for m in args.modes.split(",") if m.strip()]
-    if not modes or any(m not in MODES for m in modes):
-        parser.error(f"--modes must be a comma-separated subset of {','.join(MODES)}")
     try:
-        questions, warnings = load_questions(args.questions)
-        for w in warnings:
-            log.warning(w)
-        if args.limit:
-            questions = questions[: args.limit]
-        if "with_tools" in modes:
-            config.sec_user_agent()  # Fail early if SEC contact details are missing.
-        backend = make_backend(args.backend)
-    except (QuestionFileError, config.ConfigError, FileNotFoundError) as exc:
+        if args.command == "validate":
+            questions, warnings = load_questions(args.questions)
+            for w in warnings:
+                print(f"warning: {w}")
+            print(f"OK: {len(questions)} questions in {args.questions}")
+            return 0
+        if args.command == "export-grading":
+            return grading.export_grading(args.results, args.sheet, args.key)
+        if args.command == "merge-grades":
+            return grading.merge_grades(args.results, args.sheet, args.key)
+        if args.command == "summarize":
+            return grading.summarize(args.results, args.coverage)
+        if args.command == "coverage":
+            questions, _ = load_questions(args.questions)
+            return prepare.coverage(questions, args.out)
+        if args.command == "draft-questions":
+            return prepare.draft_questions(args.questions_jsonl, args.docs_jsonl, args.out, args.limit)
+        return _run_command(parser, args)
+    except (QuestionFileError, ResultsFileError, grading.GradingError, prepare.PrepareError) as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 2
+    except (config.ConfigError, FileNotFoundError) as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 2
 
-    out = args.out or Path("results") / f"results_{datetime.now(timezone.utc):%Y%m%dT%H%M%SZ}.csv"
-    if out.exists():
-        print(f"error: {out} already exists; choose another --out", file=sys.stderr)
-        return 2
+
+def _run_command(parser: argparse.ArgumentParser, args: argparse.Namespace) -> int:
+    modes = [m.strip() for m in args.modes.split(",") if m.strip()]
+    if not modes or any(m not in MODES for m in modes):
+        parser.error(f"--modes must be a comma-separated subset of {','.join(MODES)}")
+    questions, warnings = load_questions(args.questions)
+    for w in warnings:
+        log.warning(w)
+    if args.limit:
+        questions = questions[: args.limit]
+    if "tools" in modes:
+        config.sec_user_agent()  # Fail early if SEC contact details are missing.
+    backend = make_backend(args.backend)
     log.info("backend=%s model=%s questions=%d modes=%s", backend.name, backend.model, len(questions), modes)
-    errors = asyncio.run(run_eval(questions, modes, backend, out))
-    log.info("wrote %s (%d rows with errors)", out, errors)
-    print(out)
+    try:
+        counts = asyncio.run(run_eval(questions, modes, backend, args.out))
+    except QuotaExhausted as exc:
+        print(
+            f"stopped: {exc}\nThe model API is still refusing requests (rate limit or daily quota). "
+            f"Every finished row is saved in {args.out}. Run the same command again later to resume.",
+            file=sys.stderr,
+        )
+        return EXIT_QUOTA
+    log.info(
+        "wrote %s: %d new rows (%d with errors), %d already done",
+        args.out,
+        counts["ran"],
+        counts["errors"],
+        counts["done"],
+    )
+    if counts["errors"]:
+        log.warning("rows with errors are retried when you run the same command again")
+    print(args.out)
     return 0
 
 

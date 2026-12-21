@@ -34,10 +34,15 @@ class ModelTurn:
     text: str
     tool_calls: list[ToolCall] = field(default_factory=list)
     finish_reason: str | None = None
+    model_version: str | None = None
 
 
 class BackendError(RuntimeError):
     """A model API failure. Messages contain no secrets."""
+
+
+class QuotaExhausted(BackendError):
+    """Rate limit or quota still hit after the bounded retries. The run stops so a rerun can resume."""
 
 
 class ChatBackend(Protocol):
@@ -152,12 +157,15 @@ class GeminiBackend:
             except errors.APIError as exc:
                 code = getattr(exc, "code", None)
                 if code in self.RETRY_CODES and attempt < self.MAX_RETRIES:
-                    delay = min(60.0, 10.0 * 2**attempt)
+                    delay = _retry_delay(exc) or min(60.0, 10.0 * 2**attempt)
                     log.warning("Gemini returned %s; retrying in %.0fs", code, delay)
                     await asyncio.sleep(delay)
                     continue
                 detail = str(getattr(exc, "message", "") or "")[:300]
-                raise BackendError(f"Gemini API error {code} {getattr(exc, 'status', '')}: {detail}") from None
+                message = f"Gemini API error {code} {getattr(exc, 'status', '')}: {detail}"
+                if code == 429:
+                    raise QuotaExhausted(message) from None
+                raise BackendError(message) from None
             except httpx.HTTPError as exc:  # Timeouts and connection failures.
                 if attempt < self.MAX_RETRIES:
                     delay = min(60.0, 10.0 * 2**attempt)
@@ -186,6 +194,7 @@ class GeminiBackend:
             text="".join(text_parts).strip(),
             tool_calls=calls,
             finish_reason=getattr(reason, "value", None) or (str(reason) if reason else None),
+            model_version=str(getattr(response, "model_version", "") or "")[:100] or None,
         )
 
     def add_tool_results(self, conv: _GeminiConv, results: list[tuple[ToolCall, dict[str, Any]]]) -> None:
@@ -196,6 +205,20 @@ class GeminiBackend:
             for call, payload in results
         ]
         conv.contents.append(types.Content(role="user", parts=parts))
+
+
+def _retry_delay(exc: Exception) -> float | None:
+    """Read Gemini's suggested wait (RetryInfo.retryDelay such as "33s"), capped at 120 seconds."""
+    details = getattr(exc, "details", None)
+    error = details.get("error", details) if isinstance(details, dict) else None
+    for item in (error or {}).get("details", []) if isinstance(error, dict) else []:
+        if isinstance(item, dict) and str(item.get("@type", "")).endswith("RetryInfo"):
+            raw = str(item.get("retryDelay", ""))
+            try:
+                return min(120.0, max(1.0, float(raw.rstrip("s"))))
+            except ValueError:
+                return None
+    return None
 
 
 # ---------------------------------------------------------------------------
@@ -283,7 +306,12 @@ class OllamaBackend:
                 except json.JSONDecodeError:
                     pass  # Left as a string; the adapter will reject it.
             calls.append(ToolCall(name=str(fn.get("name", "")), args=args, id=tc.get("id") or f"call_{i}"))
-        return ModelTurn(text=str(message.get("content") or "").strip(), tool_calls=calls)
+        version = resp.json().get("model")
+        return ModelTurn(
+            text=str(message.get("content") or "").strip(),
+            tool_calls=calls,
+            model_version=str(version)[:100] if version else None,
+        )
 
     def add_tool_results(self, conv: _OllamaConv, results: list[tuple[ToolCall, dict[str, Any]]]) -> None:
         for call, payload in results:
