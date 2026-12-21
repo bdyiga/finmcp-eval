@@ -166,6 +166,7 @@ assert set(get_args(Metric)) == set(METRICS), "Metric literal and METRICS must m
 TICKER_RE = re.compile(r"^[A-Z]{1,6}([.\-][A-Z]{1,2})?$")
 MIN_FISCAL_YEAR = 2009  # XBRL financial data starts around 2009.
 MAX_FISCAL_YEAR = 2100
+MAX_CIK = 9_999_999_999  # CIKs have at most 10 digits.
 
 
 def normalize_ticker(value: Any) -> str:
@@ -193,6 +194,23 @@ def validate_fiscal_year(value: Any) -> int:
     return value
 
 
+def validate_cik(value: Any) -> int:
+    """Accept a positive integer CIK (or an integral float, or a digit string) of at most 10 digits."""
+    if isinstance(value, bool):
+        raise ValueError("cik must be a positive integer")
+    if isinstance(value, str):
+        if not re.fullmatch(r"\d{1,10}", value.strip()):
+            raise ValueError("cik must be 1-10 digits")
+        value = int(value.strip())
+    if isinstance(value, float):
+        if not value.is_integer():
+            raise ValueError("cik must be a positive integer")
+        value = int(value)
+    if not isinstance(value, int) or not 0 < value <= MAX_CIK:
+        raise ValueError("cik must be a positive integer with at most 10 digits")
+    return value
+
+
 # ---------------------------------------------------------------------------
 # Tool argument models
 # ---------------------------------------------------------------------------
@@ -210,6 +228,15 @@ class FactArgs(BaseModel):
         ge=MIN_FISCAL_YEAR,
         le=MAX_FISCAL_YEAR,
     )
+    cik: int | None = Field(
+        default=None,
+        description=(
+            "Optional SEC Central Index Key. Only needed when the ticker is not found, "
+            "for example after a rename, merger or delisting. When given, it is used instead of the ticker."
+        ),
+        ge=1,
+        le=MAX_CIK,
+    )
 
     @field_validator("ticker", mode="before")
     @classmethod
@@ -220,6 +247,11 @@ class FactArgs(BaseModel):
     @classmethod
     def _year(cls, v: Any) -> int:
         return validate_fiscal_year(v)
+
+    @field_validator("cik", mode="before")
+    @classmethod
+    def _cik(cls, v: Any) -> int | None:
+        return None if v is None else validate_cik(v)
 
 
 Operation = Literal["add", "subtract", "multiply", "divide", "percent_change", "percent_of", "average"]
@@ -252,6 +284,18 @@ class CalculateArgs(BaseModel):
         )
     )
     operands: list[float] = Field(description="Numbers to operate on, in order", min_length=1, max_length=20)
+    round_to: int | None = Field(
+        default=None, description="Optional: round the result to this many decimal places (0-10)", ge=0, le=10
+    )
+
+    @field_validator("round_to", mode="before")
+    @classmethod
+    def _round_to(cls, v: Any) -> int | None:
+        if v is None:
+            return None
+        if isinstance(v, bool) or not isinstance(v, (int, float)) or (isinstance(v, float) and not v.is_integer()):
+            raise ValueError("round_to must be a whole number from 0 to 10")
+        return int(v)
 
     @field_validator("operands", mode="before")
     @classmethod
@@ -284,7 +328,7 @@ FACT_TOOL_DESCRIPTION = (
 )
 CALCULATE_TOOL_DESCRIPTION = (
     "Deterministic arithmetic on numbers you provide. Supported operations: add, subtract, multiply, "
-    "divide, percent_change, percent_of, average. Do not pass expressions or code."
+    "divide, percent_change, percent_of, average. Optionally rounds the result. Do not pass expressions or code."
 )
 
 
@@ -299,8 +343,19 @@ class ToolSpec:
         schema = self.args_model.model_json_schema()
         schema.pop("title", None)
         schema.pop("description", None)
-        for prop in schema.get("properties", {}).values():
+        for name, prop in list(schema.get("properties", {}).items()):
             prop.pop("title", None)
+            # Optional fields come out as anyOf [type, null]; keep just the type so every
+            # model's function-calling schema accepts it. Leaving the field out means "not given".
+            variants = prop.pop("anyOf", None)
+            if variants:
+                non_null = [v for v in variants if v.get("type") != "null"]
+                if len(non_null) == 1:
+                    prop.update(non_null[0])
+                else:  # pragma: no cover - no such field today
+                    prop["anyOf"] = variants
+            if prop.get("default", "missing") is None:
+                prop.pop("default")
         return schema
 
 

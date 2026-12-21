@@ -20,7 +20,8 @@ def test_fetches_once_then_reuses_cache(make_sec_client, calendar_doc, tmp_path)
     assert len(requests) == 2
 
     cached = tmp_path / "cache" / "companyfacts" / f"CIK{TEST_CIK:010d}.json"
-    assert json.loads(cached.read_text(encoding="utf-8")) == calendar_doc
+    on_disk = json.loads(cached.read_text(encoding="utf-8"))
+    assert on_disk.pop("_finmcp_fetched_at") and on_disk == calendar_doc
 
     # A new client (e.g. a new server process) reads from disk without any request.
     client2, requests2 = make_sec_client(calendar_doc)
@@ -185,3 +186,16 @@ def test_throttle_spaces_requests(tmp_path):
     client._get_json("https://data.sec.gov/a.json")
     client._get_json("https://data.sec.gov/b.json")
     assert sleeps == [pytest.approx(0.2)]
+
+
+def test_cached_snapshot_records_fetch_time(make_sec_client, calendar_doc, tmp_path):
+    from finmcp_eval.facts import select_fact
+
+    client, _ = make_sec_client(calendar_doc)
+    doc = client.company_facts(1234567)
+    stamp = doc["_finmcp_fetched_at"]
+    assert stamp.endswith("+00:00")
+    again, requests = make_sec_client(calendar_doc)
+    assert again.company_facts(1234567)["_finmcp_fetched_at"] == stamp and requests == []  # From cache.
+    assert select_fact(doc, "revenue", 2023)["data_fetched_at"] == stamp
+    assert again.lookup_cik("TEST")[0] == 1234567  # The stamp does not disturb the ticker map.

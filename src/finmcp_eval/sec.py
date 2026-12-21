@@ -16,6 +16,7 @@ import os
 import tempfile
 import threading
 import time
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable
 from urllib.parse import urlparse
@@ -30,6 +31,7 @@ ALLOWED_HOSTS = frozenset({"data.sec.gov", "www.sec.gov"})
 TICKER_MAP_URL = "https://www.sec.gov/files/company_tickers.json"
 COMPANY_FACTS_URL = "https://data.sec.gov/api/xbrl/companyfacts/CIK{cik:010d}.json"
 
+FETCHED_AT_KEY = "_finmcp_fetched_at"
 MAX_RESPONSE_BYTES = 150 * 1024 * 1024  # The largest Company Facts files are tens of MB.
 RETRY_STATUSES = frozenset({429, 500, 502, 503, 504})
 MAX_RETRY_WAIT_SECONDS = 60.0
@@ -37,6 +39,10 @@ MAX_RETRY_WAIT_SECONDS = 60.0
 
 class SecError(RuntimeError):
     """A user-facing error. Messages contain no secrets."""
+
+
+class TickerNotFound(SecError):
+    """The ticker is not in SEC's current ticker list."""
 
 
 class SecClient:
@@ -83,7 +89,7 @@ class SecClient:
         try:
             return self._ticker_map[ticker]
         except KeyError:
-            raise SecError(f"ticker {ticker} was not found in SEC's company ticker list") from None
+            raise TickerNotFound(f"ticker {ticker} was not found in SEC's company ticker list") from None
 
     def company_facts(self, cik: int) -> dict[str, Any]:
         if not isinstance(cik, int) or isinstance(cik, bool) or not 0 < cik < 10**10:
@@ -110,6 +116,9 @@ class SecClient:
                 except (OSError, json.JSONDecodeError):
                     log.warning("cache file %s is unreadable; refetching", path.name)
         data = self._get_json(url)
+        if isinstance(data, dict):
+            # Record when this snapshot was taken; it travels with the cached file.
+            data[FETCHED_AT_KEY] = datetime.now(timezone.utc).isoformat(timespec="seconds")
         write_json_atomic(path, data)
         return data
 

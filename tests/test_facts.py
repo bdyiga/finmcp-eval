@@ -15,6 +15,8 @@ def test_selects_annual_value_from_fiscal_years_own_10k(calendar_doc):
     assert r["accession_number"] == "0001234567-24-000010"
     assert r["selection"]["confidence"] == "high"
     assert "restatement" in r["selection"]["explanation"]
+    assert r["restated_values"] == [1010] and "restatement" in r["restatement_note"]
+    assert r["period_type"] == "duration"
     assert r["source_url"].startswith("https://data.sec.gov/api/xbrl/companyfacts/CIK0001234567")
 
 
@@ -163,3 +165,30 @@ def test_eps_uses_per_share_unit():
     )
     r = select_fact(doc, "eps_diluted", 2023)
     assert r["value"] == 2.5 and r["unit"] == "USD/shares"
+
+
+def test_no_restatement_note_when_later_filing_agrees(calendar_doc):
+    r = select_fact(calendar_doc, "total_assets", 2023)  # FY2024 10-K repeats 5500 for end of 2023.
+    assert r["value"] == 5500 and r["restatement_note"] is None and r["restated_values"] == []
+    assert r["period_type"] == "instant"
+
+
+def test_later_10k_comparative_with_same_fy_is_not_taken_as_current_year():
+    # The FY2022 10-K reports FY2020 and FY2021 comparatives, all tagged fy=2022.
+    acc = "0001234567-23-000010"
+    doc = facts_doc(
+        {
+            "Revenues": {
+                "USD": [
+                    fact(600, "2020-12-31", start="2020-01-01", fy=2022, accn=acc, filed="2023-02-10"),
+                    fact(700, "2021-12-31", start="2021-01-01", fy=2022, accn=acc, filed="2023-02-10"),
+                    fact(800, "2022-12-31", start="2022-01-01", fy=2022, accn=acc, filed="2023-02-10"),
+                ]
+            }
+        }
+    )
+    assert select_fact(doc, "revenue", 2022)["value"] == 800
+    # FY2021 has no 10-K of its own here: the comparative is used, but only with lower confidence.
+    r = select_fact(doc, "revenue", 2021)
+    assert r["value"] == 700 and r["period_end"] == "2021-12-31"
+    assert r["selection"]["confidence"] == "medium"

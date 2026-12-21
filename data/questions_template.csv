@@ -1,1 +1,1 @@
-question_id,question,correct_answer,ticker,metric,fiscal_year,question_type,financebench_id,company_name,answer_unit,notes
+question_id,question,correct_answer,answer_unit,ticker,cik,metric,fiscal_year,doc_type,question_type,financebench_id,company_name,notes

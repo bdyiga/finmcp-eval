@@ -60,3 +60,15 @@ def test_wrong_operand_count(op, xs):
 def test_rejects_invalid_input(payload):
     with pytest.raises(ValidationError):
         CalculateArgs.model_validate(payload)
+
+
+def test_optional_rounding():
+    r = calculate(CalculateArgs(operation="percent_change", operands=[135987, 177866], round_to=1))
+    assert r["result"] == 30.8 and r["unrounded_result"] == pytest.approx(30.7963, abs=1e-4)
+    assert "rounded_to" not in calculate(CalculateArgs(operation="add", operands=[1, 2]))
+
+
+@pytest.mark.parametrize("bad", [-1, 11, 1.5, "2", True])
+def test_rejects_bad_rounding(bad):
+    with pytest.raises(ValidationError):
+        CalculateArgs(operation="add", operands=[1, 2], round_to=bad)

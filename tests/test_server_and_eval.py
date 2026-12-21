@@ -1,8 +1,7 @@
-"""MCP server surface, question CSV validation, and results CSV output."""
+"""MCP server surface, CIK fallback, and configuration."""
 
 from __future__ import annotations
 
-import csv
 from pathlib import Path
 
 import pytest
@@ -10,9 +9,11 @@ from mcp import Client
 
 from finmcp_eval import config, server
 from finmcp_eval.agent import server_parameters
-from finmcp_eval.backends import ModelTurn
-from finmcp_eval.evaluate import RESULT_COLUMNS, csv_safe, run_eval, summarize
-from finmcp_eval.questions import QuestionFileError, REQUIRED_COLUMNS, load_questions
+from finmcp_eval.server import find_fact
+from finmcp_eval.schemas import FactArgs, TOOL_SPECS
+from finmcp_eval.sec import SecError
+
+from conftest import TEST_CIK
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -80,99 +81,60 @@ def test_ollama_host_must_be_local(monkeypatch, host):
         config.ollama_host()
 
 
-# --- Question CSV --------------------------------------------------------------
-
-HEADER = ",".join(REQUIRED_COLUMNS)
+# --- CIK argument and fallback -----------------------------------------------------
 
 
-def write(tmp_path: Path, text: str) -> Path:
-    p = tmp_path / "q.csv"
-    p.write_text(text, encoding="utf-8")
-    return p
+def test_cik_is_optional_in_both_schemas():
+    schema = TOOL_SPECS["get_financial_fact"].json_schema()
+    assert schema["required"] == ["ticker", "metric", "fiscal_year"]
+    assert schema["properties"]["cik"]["type"] == "integer"
+    assert "anyOf" not in schema["properties"]["cik"]  # Plain type, accepted by Gemini's schema.
 
 
-def test_template_has_required_columns():
-    _, warnings = load_questions(ROOT / "data" / "questions_template.csv")
-    assert any("found 0" in w for w in warnings)
+def test_unknown_ticker_suggests_cik(make_sec_client, calendar_doc):
+    sec, _ = make_sec_client(calendar_doc)
+    with pytest.raises(SecError, match="pass its CIK"):
+        find_fact(sec, FactArgs(ticker="OLDCO", metric="revenue", fiscal_year=2023))
 
 
-def test_loads_valid_rows(tmp_path):
-    p = write(
-        tmp_path,
-        HEADER + "\nq1,What is X?,USD 1 million,brk.b,revenue;net_income,2022;2023,calculation\n",
-    )
-    qs, _ = load_questions(p)
-    assert qs[0].ticker == "BRK-B" and qs[0].metrics == ("revenue", "net_income") and qs[0].fiscal_years == (2022, 2023)
+def test_cik_fallback_finds_a_company_whose_ticker_is_gone(make_sec_client, calendar_doc):
+    sec, requests = make_sec_client(calendar_doc)
+    r = find_fact(sec, FactArgs(ticker="OLDCO", metric="revenue", fiscal_year=2023, cik=TEST_CIK))
+    assert r["status"] == "ok" and r["value"] == 1000
+    assert "given CIK" in r["company_lookup"]
+    assert not any("company_tickers" in u for u in requests)  # No ticker lookup needed.
 
 
-def test_reports_all_problems(tmp_path):
-    p = write(
-        tmp_path,
-        HEADER + "\nq1,,x,TEST,revenue,2023,lookup\nq1,Q?,,../x,revenue,20x3,reasoning\n",
-    )
-    with pytest.raises(QuestionFileError) as e:
-        load_questions(p)
-    msg = str(e.value)
-    for needle in ["question must be", "duplicate", "correct_answer", "ticker", "fiscal_year", "question_type"]:
-        assert needle in msg
+async def test_cik_over_mcp(make_sec_client, calendar_doc):
+    sec, _ = make_sec_client(calendar_doc)
+    server.set_sec_client(sec)
+    try:
+        async with Client(server.mcp) as client:
+            r = await client.call_tool(
+                "get_financial_fact", {"ticker": "OLDCO", "metric": "revenue", "fiscal_year": 2023, "cik": TEST_CIK}
+            )
+            bad = await client.call_tool(
+                "get_financial_fact", {"ticker": "OLDCO", "metric": "revenue", "fiscal_year": 2023, "cik": 0}
+            )
+    finally:
+        server.set_sec_client(None)
+    assert not r.is_error and r.structured_content["value"] == 1000
+    assert bad.is_error
 
 
-def test_missing_columns(tmp_path):
-    with pytest.raises(QuestionFileError, match="missing required columns"):
-        load_questions(write(tmp_path, "question,answer\nx,y\n"))
+@pytest.mark.parametrize("cik", ["12a", -5, 10**10, True, 1.5])
+def test_invalid_cik_rejected(cik):
+    with pytest.raises(ValueError):
+        FactArgs(ticker="TEST", metric="revenue", fiscal_year=2023, cik=cik)
 
 
-# --- Results CSV -----------------------------------------------------------------
+def test_network_failure_is_not_reported_as_unknown_ticker(make_sec_client):
+    import httpx
 
+    def down(request):
+        raise httpx.ConnectError("blocked")
 
-class EchoBackend:
-    name, model = "scripted", "scripted-model"
-
-    def start(self, system_instruction, question, tools):
-        return question
-
-    async def generate(self, conv):
-        return ModelTurn("=HYPERLINK(\"http://x\")" if "inject" in conv else "USD 5 million", [])
-
-    def add_tool_results(self, conv, results):  # pragma: no cover
-        raise AssertionError
-
-
-async def test_run_eval_writes_blank_grades(tmp_path):
-    p = write(tmp_path, HEADER + "\nq1,Plain?,USD 5 million,TEST,revenue,2023,lookup\nq2,inject?,x,TEST,revenue,2023,lookup\n")
-    qs, _ = load_questions(p)
-    out = tmp_path / "results.csv"
-    errors = await run_eval(qs, ["no_tools"], EchoBackend(), out)
-    rows = list(csv.DictReader(out.open(encoding="utf-8")))
-    assert errors == 0
-    assert tuple(rows[0]) == RESULT_COLUMNS
-    assert [r["mode"] for r in rows] == ["no_tools", "no_tools"]
-    assert rows[0]["model_answer"] == "USD 5 million"
-    assert rows[1]["model_answer"].startswith("'=")  # Formula injection neutralized.
-    assert all(r["manual_grade"] == "" for r in rows)
-
-
-def test_summarize_requires_grades(tmp_path, capsys):
-    out = tmp_path / "r.csv"
-    with out.open("w", newline="", encoding="utf-8") as fh:
-        w = csv.DictWriter(fh, fieldnames=RESULT_COLUMNS)
-        w.writeheader()
-        w.writerow({"mode": "no_tools", "question_type": "lookup", "manual_grade": "correct"})
-        w.writerow({"mode": "with_tools", "question_type": "lookup", "manual_grade": ""})
-    assert summarize(out) == 1
-
-    rows = list(csv.DictReader(out.open(encoding="utf-8")))
-    rows[1]["manual_grade"] = "incorrect"
-    with out.open("w", newline="", encoding="utf-8") as fh:
-        w = csv.DictWriter(fh, fieldnames=RESULT_COLUMNS)
-        w.writeheader()
-        w.writerows(rows)
-    assert summarize(out) == 0
-    table = capsys.readouterr().out
-    assert "| no_tools | all | 1 | 1 | 100.0% |" in table
-    assert "| with_tools | all | 0 | 1 | 0.0% |" in table
-
-
-@pytest.mark.parametrize("value,expected", [("-5%", "-5%"), ("-$5", "'-$5"), ("@SUM(A1)", "'@SUM(A1)"), ("ok", "ok"), ("", "")])
-def test_csv_safe(value, expected):
-    assert csv_safe(value) == expected
+    sec, _ = make_sec_client(handler=down)
+    with pytest.raises(SecError) as e:
+        find_fact(sec, FactArgs(ticker="MMM", metric="revenue", fiscal_year=2018))
+    assert "ConnectError" in str(e.value) and "pass its CIK" not in str(e.value)

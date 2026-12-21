@@ -1,282 +1,386 @@
-# finmcp-eval
+# FinMCP Eval
 
-A small experiment that asks one language model the same 30 FinanceBench lookup and calculation
-questions in two ways:
+**The question this project tests:** On 30 FinanceBench 10-K lookup and calculation questions about
+standard reported metrics, does giving the model an SEC XBRL lookup and a calculator change how many
+it answers correctly?
+
+Results apply only to that kind of question. Nothing here claims the tools help until the
+evaluation has been run on the chosen 30 questions and graded by hand.
+
+## What is compared
+
+The same Gemini model answers the same questions twice:
 
 | Mode | What the model gets |
-|---|---|
-| `no_tools` | The question only. |
-| `with_tools` | The question, plus two tools served by a local MCP server: `get_financial_fact` (SEC Company Facts API) and `calculate` (deterministic arithmetic). |
+| --- | --- |
+| `baseline` | The question text only. No tool definitions are sent and no MCP server is started. |
+| `tools` | The question text, plus two tools from a local MCP server: `get_financial_fact` (SEC Company Facts XBRL data) and `calculate` (validated arithmetic). |
 
-Everything else stays the same in both modes: the questions, the model, the system instruction and the generation
-settings (temperature, seed, max tokens). Answers are **graded by hand**. There is no LLM judge, and
-no claim about which mode is better should be made until grading is done.
+Everything else is identical in both modes: the model, the system instruction, temperature 0, the
+seed and the token limit. Answers are graded by hand, blind to the mode. There is no LLM judge.
+
+## Results
+
+Not run yet. Fill this in from `finmcp-eval summarize` after the 30 questions are chosen by the
+rule below, committed, run and hand-graded.
+
+| Setup | Correct |
+| --- | ---: |
+| Model alone | — / 30 |
+| Model with MCP tools | — / 30 |
+
+Paired table, tool use and XBRL coverage: _(paste from `finmcp-eval summarize --coverage ...`)_
+
+Model: ____ · Model version: ____ · Run date: ____ · Grader(s): ____ · Questions dropped: none
 
 ## Project layout
 
-```
+```text
 finmcp-eval/
-├── pyproject.toml            # dependencies (mcp pinned to 2.3.0) and the two CLI commands
-├── uv.lock                   # exact resolved versions
-├── .env.example              # placeholder settings; copy to .env
-├── .gitignore
+├── README.md
+├── GRADING.md                 # the grading rubric; written before any grading
+├── pyproject.toml             # dependencies (mcp pinned to 2.3.0) and the two CLI commands
+├── uv.lock                    # exact resolved versions
+├── .env.example               # placeholder settings; copy to .env
 ├── data/
-│   └── questions_template.csv  # header only; put your questions.csv here
-├── results/                  # results CSVs are written here (git-ignored)
-├── cache/                    # SEC JSON cache (git-ignored, created on first use)
+│   ├── questions_template.csv # header only
+│   └── questions.csv          # your questions (currently 2 used for the first live check)
+├── results/                   # results and grading files (git-ignored)
+├── cache/                     # SEC JSON snapshot (git-ignored, created on first use)
 ├── src/finmcp_eval/
-│   ├── schemas.py            # metrics, US-GAAP tag lists, strict tool argument models, tool allowlist
-│   ├── facts.py              # picks one fact from a Company Facts document (pure logic)
-│   ├── sec.py                # SEC HTTP client: host allowlist, rate limit, retries, atomic cache
-│   ├── calculator.py         # allowlisted arithmetic, no eval
-│   ├── server.py             # MCP server (stdio) exposing exactly the two tools
-│   ├── backends.py           # Gemini and Ollama chat backends
-│   ├── agent.py              # model <-> MCP adapter and per-question tool loop
-│   ├── questions.py          # question CSV schema and validation
-│   ├── config.py             # environment variable settings
-│   └── evaluate.py           # `finmcp-eval run` and `finmcp-eval summarize`
-└── tests/                    # pytest; no network, credentials, or real model calls
+│   ├── schemas.py             # metrics, US-GAAP tag lists, strict tool argument models, tool allowlist
+│   ├── facts.py               # picks one fact from a Company Facts document (pure logic, no I/O)
+│   ├── sec.py                 # SEC HTTP client: host allowlist, rate limit, retries, atomic cache
+│   ├── calculator.py          # allowlisted arithmetic, no eval
+│   ├── server.py              # MCP server (stdio) exposing exactly the two tools
+│   ├── backends.py            # Gemini, plus an optional local Ollama backend
+│   ├── agent.py               # model <-> MCP adapter, tool loop, FINAL ANSWER parsing
+│   ├── questions.py           # question CSV schema and validation
+│   ├── evaluate.py            # the `finmcp-eval` command: validate, run (with resume)
+│   ├── grading.py             # blind grading export/merge and the summary
+│   ├── prepare.py             # draft the question list from FinanceBench; XBRL coverage check
+│   └── config.py              # settings from environment variables
+└── tests/                     # pytest; no network, credentials or real model calls
 ```
 
-## Assumptions
-
-- You supply `data/questions.csv` with 30 public FinanceBench questions about **US-GAAP 10-K figures**.
-  Adjusted and non-GAAP metrics, reasoning questions, and anything that needs the filing text (PDF or
-  section retrieval) are out of scope. No questions, answers, or results ship with this repo.
-- "Fiscal year" means the company's own label (Walmart's FY2024 ends on 2024-01-31). The tool relies on
-  the `fy` field that SEC stores for each 10-K.
-- The tool returns values in raw units, such as dollars. The model must convert them to the scale the question asks for,
-  for example millions.
-- The model only ever sees the `question` column. The `ticker`, `metric`, and `fiscal_year` columns are
-  metadata for you and the graders. They are never sent to the model in either mode, so neither mode gets
-  extra hints.
-- The default model is `gemini-3.8-flash`, which is on the Gemini free tier as of October 2026. Set `GEMINI_MODEL` to
-  any other model that supports function calling.
-- The MCP Python SDK is pinned to **2.3.0**, where `FastMCP` was renamed `MCPServer`. The code uses only
-  the 2.x APIs (`mcp.server.MCPServer`, `mcp.Client`, `mcp.StdioServerParameters`).
+The file names differ a little from the original plan (`server.py` rather than `mcp_server.py`, and so
+on) because this repository already had a working first version with these names.
 
 ## Prerequisites
 
-- [uv](https://docs.astral.sh/uv/getting-started/installation/). It installs Python 3.11+ for you
-  if needed.
+- [uv](https://docs.astral.sh/uv/getting-started/installation/). It installs Python 3.11+ for you if
+  needed.
 - A Gemini API key from [Google AI Studio](https://aistudio.google.com/apikey).
+- Your name and email for the SEC User-Agent (see "SEC contact details" below).
 - **Node.js 22.19 or later**, only to run MCP Inspector during development. Everything else is Python.
 
 ## Setup
 
 ```bash
-git clone <your-repo-url> finmcp-eval
+# 1. Install uv (macOS / Linux). Windows: see the uv install page.
+curl -LsSf https://astral.sh/uv/install.sh | sh
+
+# 2. Get the code and create the environment from uv.lock
+git clone https://github.com/bdyiga/finmcp-eval.git
 cd finmcp-eval
-uv sync                       # creates .venv from uv.lock
+uv sync
+
+# 3. Local settings (never committed)
 cp .env.example .env          # Windows PowerShell: Copy-Item .env.example .env
 ```
 
-Edit `.env` and set `GEMINI_API_KEY`, `SEC_CONTACT_NAME`, and `SEC_CONTACT_EMAIL`. SEC requires a real
-name and email in the User-Agent of every request
-([SEC guidance](https://www.sec.gov/os/accessing-edgar-data)).
-
-All commands below use `uv run --env-file .env ...`, so the settings are read from `.env` without any
-extra library.
+Edit `.env` and set `GEMINI_API_KEY`, `SEC_CONTACT_NAME` and `SEC_CONTACT_EMAIL`. Every command below
+uses `uv run --env-file .env ...`, so these are read from `.env` without any extra library.
 
 ## Commands
 
 ```bash
-# Run the tests (no network, no credentials needed)
+# Tests (no network, no credentials needed)
 uv run pytest
 
-# Start the MCP server on stdio. It waits for an MCP client on stdin; you normally don't run
-# this by hand, because the evaluation launches it. Press Ctrl+C to stop.
+# Start the MCP server on stdio. It waits for an MCP client; the evaluation normally starts it for
+# you. Press Ctrl+C to stop.
 uv run --env-file .env finmcp-server
 
-# Inspect the tools with MCP Inspector (web UI). Inspector launches the server itself.
+# Open the server in MCP Inspector (web UI). Inspector starts the server itself.
 npx @modelcontextprotocol/inspector@2.12.0 uv run --env-file .env finmcp-server
 
-# ...or with Inspector's CLI mode:
+# ...or use Inspector's command-line mode
 npx @modelcontextprotocol/inspector@2.12.0 --cli uv run --env-file .env finmcp-server --method tools/list
 npx @modelcontextprotocol/inspector@2.12.0 --cli uv run --env-file .env finmcp-server \
   --method tools/call --tool-name get_financial_fact \
-  --tool-args-json '{"ticker":"AAPL","metric":"revenue","fiscal_year":2023}'
+  --tool-args-json '{"ticker":"MMM","metric":"capital_expenditures","fiscal_year":2018}'
 
-# Quick trial: the first 2 questions, both modes
-uv run --env-file .env finmcp-eval run --questions data/questions.csv --limit 2
+# Check the question file (stops on any problem and names the row)
+uv run finmcp-eval validate --questions data/questions.csv
 
-# Full run: every question once in each mode (no_tools first, then with_tools)
-uv run --env-file .env finmcp-eval run --questions data/questions.csv
+# XBRL coverage of the chosen questions (uses the metadata columns, not the model)
+uv run --env-file .env finmcp-eval coverage --questions data/questions.csv --out results/coverage.csv
 
-# Optional: one mode only, or a custom output path
-uv run --env-file .env finmcp-eval run --questions data/questions.csv --modes with_tools --out results/tools_only.csv
+# Quick trial: first 2 questions, both modes
+uv run --env-file .env finmcp-eval run --questions data/questions.csv --out results/trial.csv --limit 2
 
-# After hand grading: tabulate grades by mode and question type
-uv run finmcp-eval summarize results/results_<timestamp>.csv
+# Full run: every question in baseline mode, then in tools mode
+uv run --env-file .env finmcp-eval run --questions data/questions.csv --out results/run1.csv
+
+# Resume a stopped run, or retry rows that ended with an error: run the same command again
+uv run --env-file .env finmcp-eval run --questions data/questions.csv --out results/run1.csv
+
+# Blind grading: export a shuffled sheet, grade it, merge the grades back
+uv run finmcp-eval export-grading results/run1.csv
+#   -> grade results/run1.grading.csv (do not open results/run1.grading-key.csv)
+uv run finmcp-eval merge-grades results/run1.csv
+
+# Summary: counts per mode, paired table, tool use, coverage
+uv run finmcp-eval summarize results/run1.csv --coverage results/coverage.csv
 ```
 
-In PowerShell, replace the trailing `\` line continuations with a backtick (`` ` ``), or put the
-command on one line. Inside `--tool-args-json`, wrap the JSON in single quotes as shown.
+In PowerShell, replace the trailing `\` line continuations with a backtick (`` ` ``), or put the command
+on one line.
 
-A full run makes 60 or more model requests: one per question per mode, plus one for each tool round.
-At the default pacing of 6 seconds between requests, that takes about 10 to 20 minutes. Each row is written as soon as it is
-finished, so a partial file is still usable if the run stops.
+`run` exits with code 3 and a clear message when the model API keeps refusing requests (a rate limit
+or daily quota). Every finished row is already saved; run the same command later to continue.
 
-## Input CSV schema
+## Selecting the 30 questions
 
-UTF-8 CSV with a header row. `data/questions_template.csv` contains the header.
+**Source.** FinanceBench by Patronus AI. The open-source sample (150 questions) is published on
+GitHub at <https://github.com/patronus-ai/financebench> (files `data/financebench_open_source.jsonl`
+and `data/financebench_document_information.jsonl`) and on Hugging Face at
+<https://huggingface.co/datasets/PatronusAI/financebench>. The Hugging Face dataset is tagged
+**CC BY-NC 4.0**, and Patronus AI's FinanceBench page describes the sample as free for noncommercial
+use. Paper: Islam et al., "FinanceBench: A New Benchmark for Financial Question Answering",
+<https://arxiv.org/abs/2311.11944>. Questions and answers in `data/questions.csv` come from that
+sample, are credited to Patronus AI, and are used here for noncommercial evaluation only.
+
+**Rule (written before looking at XBRL coverage).** Proposed; confirm or change it here before step 3.
+
+1. Go through `financebench_open_source.jsonl` in file order.
+2. Keep a question only if its document is a 10-K (`doc_type` is `10K` in
+   `financebench_document_information.jsonl`; `10K_ANNUAL`, `10Q`, `8K` and `EARNINGS` are out) and its
+   `question_type` is `metrics-generated`.
+3. Skip a kept question only if it asks for an adjusted or non-GAAP figure, or for a judgement rather
+   than a number or a calculation from reported figures. Record every skip below with its reason.
+4. The first 30 questions that remain are the benchmark.
+
+**Steps.**
+
+```bash
+# 1. Download the two files from the GitHub repository above into data/financebench/
+#    (that folder is git-ignored; the raw files are not committed).
+# 2. Apply the mechanical part of the rule (file order, 10-K, metrics-generated):
+uv run finmcp-eval draft-questions \
+  --questions-jsonl data/financebench/financebench_open_source.jsonl \
+  --docs-jsonl data/financebench/financebench_document_information.jsonl \
+  --out data/questions_draft.csv --limit 40
+# 3. In the draft, fill in ticker (or cik), metric, question_type (lookup or calculation) and
+#    answer_unit; check fiscal_year; delete rows that rule step 3 skips; keep the first 30.
+#    Save as data/questions.csv, run `finmcp-eval validate`, and commit it.
+# 4. Only now run `finmcp-eval coverage` and record the number in the Results section.
+```
+
+Do not swap questions after seeing coverage or results. If a question has to be dropped later (for
+example a broken gold answer), record it here.
+
+**Skipped or dropped questions:** none yet.
+
+## Question CSV
+
+UTF-8 CSV with a header row; `data/questions_template.csv` has the header. **Only the `question`
+column is ever sent to the model**, in both modes. All other columns are metadata for validation,
+coverage, grading and analysis.
 
 | Column | Required | Format | Purpose |
-|---|---|---|---|
-| `question_id` | yes | 1–64 chars: letters, digits, `_`, `-`; unique | Your row ID |
-| `question` | yes | 1–2000 chars | The only text sent to the model |
-| `correct_answer` | yes | free text (e.g. `$1,577.00 million`) | FinanceBench reference answer, for graders |
-| `ticker` | yes | e.g. `MMM`, `BRK.B` | Company (metadata) |
-| `metric` | yes | one or more supported metric names separated by `;` (e.g. `revenue;total_assets`) | What the question needs (metadata) |
-| `fiscal_year` | yes | one or more years separated by `;` (e.g. `2022;2023`) | Fiscal year(s) involved (metadata) |
-| `question_type` | yes | `lookup` or `calculation` | For grouping results |
-| `financebench_id` | no | free text | Original FinanceBench ID |
-| `company_name` | no | free text | |
-| `answer_unit` | no | free text (e.g. `USD millions`, `%`) | Grader hint |
-| `notes` | no | free text | |
+| --- | --- | --- | --- |
+| `question_id` | yes | 1–64 letters, digits, `_`, `-`; unique | Row ID |
+| `question` | yes | 1–2000 characters | The only text sent to the model |
+| `correct_answer` | yes | free text (e.g. `$1577.00`) | FinanceBench gold answer, for grading |
+| `answer_unit` | no | e.g. `USD millions`, `percent`, `ratio` | Grading help |
+| `ticker` | yes, unless `cik` is given | e.g. `MMM`, `BRK.B` | Company |
+| `cik` | no | 1–10 digits | Use when the ticker changed or the company was renamed, acquired or delisted |
+| `metric` | yes | supported metric names separated by `;` | Figures the question needs |
+| `fiscal_year` | yes | years separated by `;` (e.g. `2016;2017`) | The company's own fiscal year(s) |
+| `doc_type` | yes | must be `10-K` | Source filing type |
+| `question_type` | yes | `lookup` or `calculation` | For analysis |
+| `financebench_id`, `company_name`, `notes` | no | free text | Traceability |
 
-Optional columns may be blank. Metric names that `get_financial_fact` does not support only produce
-a warning. The loader reports every problem in the file at once, and warns if there are not exactly 30
-questions.
+`finmcp-eval validate` reports every problem at once with its row number: missing required fields,
+unsupported question types, duplicate IDs, invalid fiscal years, a `doc_type` other than `10-K`, and
+empty question text. It warns when there are not exactly 30 questions or a metric is not supported.
 
-**Supported metrics:** `revenue`, `cost_of_revenue`, `gross_profit`, `operating_income`, `net_income`,
-`eps_diluted`, `operating_cash_flow`, `capital_expenditures`, `depreciation_amortization`,
-`dividends_paid`, `total_assets`, `current_assets`, `total_liabilities`, `current_liabilities`,
-`total_equity`, `cash`, `inventory`, `accounts_receivable`, `property_plant_equipment_net`.
-Each metric's US-GAAP tag variations, in priority order, are listed in `src/finmcp_eval/schemas.py`.
+**Supported metrics:** `revenue`, `cost_of_revenue`, `gross_profit`, `operating_income`,
+`net_income`, `eps_diluted`, `operating_cash_flow`, `capital_expenditures`,
+`depreciation_amortization`, `dividends_paid`, `total_assets`, `current_assets`, `total_liabilities`,
+`current_liabilities`, `total_equity`, `cash`, `inventory`, `accounts_receivable`,
+`property_plant_equipment_net`. Each metric's US-GAAP tags, in priority order, are in
+`src/finmcp_eval/schemas.py`.
 
 ## Tools
 
-### `get_financial_fact(ticker, metric, fiscal_year)`
+### `get_financial_fact(ticker, metric, fiscal_year, cik=None)`
 
-1. Looks up the ticker in SEC's `company_tickers.json` to get the CIK.
-2. Fetches `https://data.sec.gov/api/xbrl/companyfacts/CIK##########.json`, or reads it from the cache.
-3. Finds the 10-K (or 10-K/A) whose fiscal-year label is `fiscal_year`. The latest annual period end in
-   that filing is the fiscal year end; its prior-year comparatives are ignored.
-4. Tries each US-GAAP tag for the metric in priority order. Flow metrics such as revenue must cover about one
-   year (340–380 days, which allows 52/53-week years). Balance-sheet metrics must be instants at the fiscal year end.
-5. Returns `status: "ok"` with the value, unit, period, form, filing date, accession number, a link to the
-   filing index, and a `selection` block (`method`, `explanation`, `confidence`). A later restatement or
-   a lower-priority tag that disagrees is reported in the explanation and `alternatives`.
-6. Returns `status: "ambiguous"` and **no value** when the matching facts disagree (for example, a 10-K
-   and a 10-K/A with different numbers). It lists the candidates instead.
-7. Returns `status: "not_found"` with the tags tried and the fiscal years that do exist.
-8. If no 10-K carries the fiscal-year label, it falls back to annual facts whose period ends in that
-   calendar year, with `confidence: "medium"` and an explanation.
+`metric` is an enum in the tool schema, so the model can only pick a listed metric. `fiscal_year` is
+the company's own fiscal year as named in its 10-K (Walmart's FY2024 ends 2024-01-31).
 
-### `calculate(operation, operands)`
+1. **Company.** If `cik` is given, it is used. Otherwise the ticker is looked up in SEC's
+   `company_tickers.json`. That list covers current tickers only, so a missing ticker returns an
+   error that suggests passing the CIK.
+2. **Data.** Fetches `https://data.sec.gov/api/xbrl/companyfacts/CIK##########.json`, or reads it
+   from the local cache.
+3. **Which period.** In Company Facts, `fy` describes the filing that reported a fact, not the period
+   the fact covers: a FY2022 10-K also reports FY2020 and FY2021 comparatives tagged `fy=2022`. So `fy`
+   is only used to find the 10-K for the requested year; the fiscal year's end date is the **latest
+   annual period end** in that filing, and facts are then matched by their own `start` and `end`
+   dates and filing form. Duration facts (revenue, cash flow) must cover about one year (340–380 days,
+   allowing 52/53-week years). Instant facts (assets, cash) must be balances at the fiscal year end.
+4. **Which tag.** Tries the metric's US-GAAP tags in priority order, for example `Revenues`,
+   `RevenueFromContractWithCustomerExcludingAssessedTax` (after ASC 606, 2018) and `SalesRevenueNet`
+   (before). The tag used in the fiscal year's own 10-K wins over a higher-priority tag that only
+   appears in a later filing. A lower-priority tag with a different value is listed in `alternatives`.
+5. **Restatements.** The value from the fiscal year's original 10-K is returned. If a later filing
+   reports a different value for the same period, `restatement_note` and `restated_values` say so.
+6. **Result.** `status: "ok"` with `value` (SEC sign and raw units, e.g. dollars; never converted to
+   millions or sign-flipped), `unit`, `period_type`, `period_start`, `period_end`, `fiscal_year`,
+   `form`, `filed`, `accession_number`, `filing_index_url`, `tag`, `restatement_note`, and a
+   `selection` block explaining the choice and its confidence.
+7. `status: "ambiguous"` with **no value** when matching facts disagree (for example a 10-K and a
+   10-K/A with different numbers); `status: "not_found"` with the tags tried and the fiscal years that
+   exist. If no 10-K carries the fiscal-year label, annual facts ending in that calendar year are used,
+   with `confidence: "medium"`.
+
+### `calculate(operation, operands, round_to=None)`
 
 `add`, `subtract` (a − b), `multiply`, `divide` (a / b), `percent_change` ((b − a) / |a| × 100),
-`percent_of` (a / b × 100), and `average`. Operands must be 1–20 finite numbers with absolute value of
-at most 1e15. Strings, booleans, extra fields and unknown operations are rejected, and division by zero is an error.
+`percent_of` (a / b × 100) and `average`, with optional rounding to 0–10 decimal places. Operands are
+1–20 finite numbers up to 1e15 in absolute value. Strings, booleans, extra fields and unknown
+operations are rejected, and division by zero is an error. There is no expression string, no `eval`
+and no generated code.
+
+## The model and the tool loop
+
+- Shared instruction for both modes: explain briefly, then end with a last line
+  `FINAL ANSWER: <number> <unit>`, or `FINAL ANSWER: UNKNOWN`. The value on that line is stored in
+  `final_answer`; the full reply is kept in `answer`.
+- The instruction does not mention tools, so both modes get exactly the same text. (In the first live
+  run, a sentence about tools made Gemini try to call a tool in baseline mode, where none exist.)
+- In tools mode the adapter turns the two MCP tools into Gemini function declarations, validates every
+  requested call (name and arguments) before calling the MCP server, handles several calls in one
+  response, returns the results to Gemini, and stops after 8 tool rounds. Automatic function calling in
+  the Gemini SDK is off.
 
 ## Results CSV
 
 One row per question per mode:
 
-`question_id, question_type, ticker, metric, fiscal_year, question, correct_answer, mode, backend, model,
-temperature, seed, model_answer, tool_calls_json, num_tool_calls, error, error_message,
-latency_seconds, run_timestamp, manual_grade, grader_notes`
+`run_id, run_date, question_id, question_type, question, correct_answer, answer_unit, mode, backend,
+model, model_version, settings, answer, final_answer, used_tools, num_tool_calls, tool_calls,
+tool_results, error, error_message, latency_seconds, manual_grade, grader_notes`
 
-- `tool_calls_json` lists each call's name, validated arguments, `ok` flag, and result or error
-  (`with_tools` rows only).
+- `model_version` is the exact version string Gemini returns, when it returns one. `settings` holds
+  temperature, seed, token limit and tool-round limit as JSON.
+- `tool_calls` lists each call's name, validated arguments and `ok` flag; `tool_results` holds the
+  matching results or errors (tools mode only).
 - `error` is blank on success, or one of `backend_error`, `empty_answer`, `tool_round_limit`,
   `unexpected_tool_call`, `invalid_question`.
-- `manual_grade` and `grader_notes` are left blank for you.
-- Text that starts with `=`, `+`, `@`, or a non-numeric `-` gets a leading `'`, so spreadsheet apps
-  do not run it as a formula.
+- Rows are written as soon as they finish. A rerun with the same `--out` skips rows that finished
+  without an error and retries the rest. It refuses a file made with another model or settings.
+- Text starting with `=`, `+`, `@` or a non-numeric `-` gets a leading `'`, so spreadsheet apps do not
+  run it as a formula.
 
-## Hand-grading instructions
+## Grading and reading the results
 
-1. Open the results CSV in a spreadsheet. Sort or filter by `question_id` so both modes of the same
-   question sit next to each other.
-2. If possible, hide the `mode`, `tool_calls_json`, and `num_tool_calls` columns while grading, so
-   you grade the answer and not the mode.
-3. For each row, compare `model_answer` with `correct_answer` and set `manual_grade` to exactly
-   `correct` or `incorrect`. Decide your rules before you start and apply them to both modes alike:
-   - **Correct** means the final number matches the reference after rounding to the precision the
-     reference uses (e.g. `$1,577 million` matches `$1,577.00 million`), with the right unit and scale.
-     Count a different scale as correct if it is the same value (`$1.577 billion`).
-   - **Incorrect** covers a wrong number, the wrong year or metric, a missing unit that makes the answer
-     ambiguous, "Unable to determine", or a row with an `error`.
-4. Write anything noteworthy in `grader_notes`, for example "right value, wrong fiscal year label".
-5. Run `uv run finmcp-eval summarize <file>`. It refuses to summarize until every row has a valid grade.
-   Copy its table into the Results section below.
+The rubric is in [GRADING.md](GRADING.md); grades are `correct`, `incorrect` and `no_answer`.
+`export-grading` writes a shuffled sheet with `grading_id`, `question_id`, `question`,
+`correct_answer`, `answer_unit`, `final_answer` and a generic `run_note`, and no mode or tool columns.
+The key that maps each `grading_id` back to its row is a separate file; leave it closed until you are
+done. `merge-grades` checks every grade and changes nothing if any is invalid.
 
-## Results
+`summarize` counts grades per mode (ungraded rows are left out and counted separately), prints the
+paired table across the same questions, how often tools mode actually used a tool, and the XBRL
+coverage line.
 
-Not run yet. Fill this in from `finmcp-eval summarize` after hand grading.
+With 30 questions, a difference of 2 or 3 correct answers between the modes is likely noise. The
+paired table's off-diagonal cells (questions only one mode got right) are what matter. The summary
+also prints an exact McNemar p-value as a note, not as the headline.
 
-| Mode | Question type | Correct | Total | Accuracy |
-|---|---|---|---|---|
-| no_tools | lookup | | | |
-| no_tools | calculation | | | |
-| no_tools | all | | | |
-| with_tools | lookup | | | |
-| with_tools | calculation | | | |
-| with_tools | all | | | |
+## Reproducibility
 
-Model: ____ · Backend: ____ · Run date: ____ · Grader(s): ____
+- The SEC cache freezes a snapshot of Company Facts. Each cached file records when it was fetched
+  (`_finmcp_fetched_at`, also returned by the tool as `data_fetched_at`). Keep the `cache/` folder with
+  a run to reuse exactly the same data, and set `FINMCP_CACHE_TTL_DAYS=0` so it is never refetched.
+- The model name, the version string Gemini returns and the settings are saved on every row.
+- Temperature is 0 and a seed is set, but Gemini does not guarantee identical output on repeated runs.
 
-## Security notes
+## Known limitations
 
-- **Secrets:** API keys and SEC contact details come only from environment variables (`.env`, which
-  is git-ignored). `.env.example` holds placeholders only. Secrets are never logged, and HTTP client
-  logging is turned down so request URLs and headers are not printed.
-- **Least privilege for the server:** the MCP server runs as a local subprocess over **stdio only**,
-  with no network listener. It is launched with a fixed command (this venv's Python,
-  `-m finmcp_eval.server`) and no shell. The MCP SDK passes only a small safe set of environment
-  variables, and this project adds just the SEC and cache settings. **`GEMINI_API_KEY` never reaches
-  the server.**
-- **Tool allowlist:** the model is offered exactly two function declarations. Before any call, the
-  adapter checks the tool name against the allowlist and validates the arguments against strict
-  pydantic models: no extra fields, a ticker regex, a fiscal-year range, an enum of metrics and
-  operations, and bounded finite numbers. Unknown tools and invalid arguments are refused and the
-  error goes back to the model. At startup, the evaluation checks that the server lists exactly the
-  expected tools and stops if it doesn't. Automatic function calling in the Gemini SDK is turned off,
-  so the model can never invoke Python functions directly.
-- **Untrusted input:** question text and model output are treated as data. The system instruction tells
-  the model to ignore instructions embedded in questions. Tool results sent back to the model are
-  size-capped, and model output written to CSV is protected against formula injection.
-- **SEC requests:** only `https://data.sec.gov` and `https://www.sec.gov` are allowed, and redirects
-  are not followed. Tickers are validated before use, and cache file names are built from the numeric
-  CIK, never from raw input. Requests are spaced at least 0.15 s apart (SEC's limit is 10 per second),
-  responses are size-capped, timeouts are set, and retries are bounded: at most 2, only for timeouts,
-  429 and 5xx, honoring `Retry-After` up to 60 s.
-- **Cache:** written atomically (temp file in the same directory, then `os.replace`). A corrupt or expired
-  file is re-fetched.
-- **Calculator:** no `eval`, `exec`, shell or generated code. Only fixed operations on validated
-  numbers.
-- **Data sent to Gemini:** only public benchmark questions and public SEC data. Do not put
-  confidential or private information in the question file.
-- **Gemini free tier:** which models are free, the rate limits, and the data-use terms are set by Google
-  and **can change at any time**. Under the free-tier terms, Google may use your prompts and responses to
-  improve its products. Check the current
-  [pricing](https://ai.google.dev/gemini-api/docs/pricing),
-  [rate limits](https://ai.google.dev/gemini-api/docs/rate-limits) and
-  [terms](https://ai.google.dev/gemini-api/terms) before running.
+- FinanceBench is public, so the model may have seen these questions or answers in training. That can
+  inflate the baseline.
+- Some calculation questions need figures that are not in XBRL Company Facts (or use company-specific
+  tags). Tools mode cannot help with those; the coverage number shows how many.
+- One run per mode at temperature 0; repeated runs may still differ slightly.
+- Results cover only 10-K questions about standard reported metrics.
+- The tag lists cover common variations, not all of them. Banks, for example, may report revenue
+  differently. Check `tool_results` when grading surprising answers.
+
+## SEC contact details
+
+SEC asks every automated client to identify itself with a name and contact email in the User-Agent
+header ([SEC: accessing EDGAR data](https://www.sec.gov/os/accessing-edgar-data)). The values of
+`SEC_CONTACT_NAME` and `SEC_CONTACT_EMAIL` are therefore **sent to the SEC on purpose** with each
+request. They are not sent anywhere else.
+
+## Gemini free tier
+
+Which models are free, their rate limits (including small daily request limits on some models) and the
+data-use terms are set by Google and **can change at any time**. Under the free-tier terms, Google may
+use prompts and responses to improve its products; this project only sends public benchmark questions
+and public SEC data. Check your current limits at <https://aistudio.google.com/rate-limit> and the
+[pricing](https://ai.google.dev/gemini-api/docs/pricing) and [terms](https://ai.google.dev/gemini-api/terms)
+pages before running. Daily quotas reset at midnight Pacific time.
+
+A full run needs about 60 to 120 requests (one per question per mode, plus one per tool round). If your
+model's daily limit is lower than that, let the run stop and resume it the next day, or choose a model
+with a higher limit in `GEMINI_MODEL` before you start. Both modes must use the same model, and `run`
+refuses to resume a file with a different one. No billing is set up and the code never switches models
+on its own.
 
 ## Optional local fallback: Ollama
 
-If free-tier limits prevent a full run, you can run both modes against a local model through
-[Ollama](https://ollama.com). It runs on your own machine, so there is no per-request API charge.
-Speed and feasibility depend on your hardware (RAM/VRAM).
+If free-tier limits get in the way, both modes can run against a local model through
+[Ollama](https://ollama.com). It runs on your own machine, so there is no per-request charge, but speed
+and feasibility depend on your hardware (RAM and GPU memory).
 
 ```bash
-ollama pull qwen3:8b          # or any model listed with tool-calling support on ollama.com
+ollama pull qwen3:8b          # or another model with tool-calling support
 # in .env: OLLAMA_MODEL=qwen3:8b  (OLLAMA_HOST must be a local http://127.0.0.1 or localhost URL)
-uv run --env-file .env finmcp-eval run --questions data/questions.csv --backend ollama
+uv run --env-file .env finmcp-eval run --questions data/questions.csv --out results/ollama1.csv --backend ollama
 ```
 
-Use the same backend and model for **both** modes; a single `run` command already does this. Don't
-compare a Gemini `no_tools` run with an Ollama `with_tools` run.
+Do not compare a Gemini baseline with an Ollama tools run.
 
-## Limitations
+## Security notes
 
-- Company Facts holds only XBRL-tagged numbers. Figures that appear only in the filing text, or that
-  use company-specific (non US-GAAP) tags, return `not_found`.
-- The tag lists cover common variations, not all of them. For example, banks may report revenue
-  differently. Check `selection.explanation` and `alternatives` in `tool_calls_json` when grading
-  surprising answers.
-- Each question runs once per mode at temperature 0. Gemini does not guarantee deterministic output,
-  even with a fixed seed.
+- **Secrets:** API keys and SEC contact details come only from environment variables (`.env`, which is
+  git-ignored). `.env.example` holds placeholders only. Secrets are never logged, and HTTP client logging
+  is turned down so request URLs and headers are not printed.
+- **Least privilege for the server:** the MCP server runs as a local subprocess over **stdio only**,
+  with no network listener. It is started with a fixed command (this environment's Python,
+  `-m finmcp_eval.server`) and no shell. Only the SEC and cache settings are passed to it;
+  **`GEMINI_API_KEY` never reaches the server.**
+- **Tool allowlist:** the model is offered exactly two function declarations. Before any call, the
+  adapter checks the tool name against the allowlist and validates the arguments against strict
+  pydantic models (no extra fields, a ticker pattern, CIK and fiscal-year ranges, metric and operation
+  enums, bounded finite numbers). Unknown tools and invalid arguments are refused and the error goes
+  back to the model. At startup the evaluation checks that the server lists exactly the expected tools.
+- **Untrusted input:** question text, FinanceBench files and model output are treated as data. The
+  system instruction tells the model to ignore instructions inside questions. Tool results sent back to
+  the model are size-capped, and model output written to CSV is protected against formula injection.
+  Model output never chooses a URL, file path, command or tool outside the allowlist.
+- **SEC requests:** only `https://data.sec.gov` and `https://www.sec.gov` are allowed, and redirects are
+  not followed. Tickers and CIKs are validated before use, and cache file names are built from the
+  numeric CIK only. Requests are spaced at least 0.15 s apart (SEC allows 10 per second), responses are
+  size-capped, timeouts are set, and retries are bounded (at most 2, only for timeouts, 429 and 5xx,
+  honoring `Retry-After` up to 60 s).
+- **Atomic writes:** cache files, the results file on resume, and merged grades are written to a temp
+  file and then swapped in with `os.replace`.
+- **Data sent to Gemini:** only public benchmark questions and public SEC data. Do not put
+  confidential or private information in the question file.

@@ -44,6 +44,7 @@ def select_fact(doc: dict[str, Any], metric: str, fiscal_year: int, ticker: str 
         "metric_description": spec.description,
         "fiscal_year": fiscal_year,
         "source_url": f"https://data.sec.gov/api/xbrl/companyfacts/CIK{cik:010d}.json",
+        "data_fetched_at": doc.get("_finmcp_fetched_at"),
     }
     gaap: dict[str, Any] = doc.get("facts", {}).get(TAXONOMY, {})
 
@@ -115,11 +116,13 @@ def select_fact(doc: dict[str, Any], metric: str, fiscal_year: int, ticker: str 
     if tag != spec.tags[0]:
         notes.append(f"Higher-priority tags had no matching fact in this fiscal year's 10-K; used {tag}.")
     restated = sorted({f["val"] for f in later if f["val"] != chosen["val"]}) if primary else []
+    restatement_note = None
     if restated:
-        notes.append(
+        restatement_note = (
             f"A later filing reports a different value for the same period ({restated}); "
             "possibly a restatement. Returned the value from the fiscal year's own 10-K."
         )
+        notes.append(restatement_note)
     alternatives = []
     for alt_tag, alt_facts in matches:
         if alt_tag == tag:
@@ -135,9 +138,12 @@ def select_fact(doc: dict[str, Any], metric: str, fiscal_year: int, ticker: str 
         "status": "ok",
         "value": _num(chosen["val"]),
         "unit": spec.unit,
+        "period_type": spec.period_type,
         "taxonomy": TAXONOMY,
         "tag": tag,
         **_describe(chosen, cik),
+        "restatement_note": restatement_note,
+        "restated_values": [_num(v) for v in restated],
         "selection": {
             "method": method,
             "explanation": " ".join([explanation, *notes]),
