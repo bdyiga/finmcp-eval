@@ -16,6 +16,7 @@ Each row gets exactly one `manual_grade`:
 | --- | --- |
 | `correct` | The final answer matches the gold answer under the rules below. |
 | `incorrect` | The model gave an answer, and it does not match. |
+| `partial` | Only for a question that asks for more than one figure: some of them match and some do not. |
 | `no_answer` | The model gave no usable answer (see below). |
 
 ## What to compare
@@ -58,8 +59,17 @@ These count as `no_answer`:
   `finmcp-eval run` with the same `--out`.
 - A row whose `run_note` says `no FINAL ANSWER line` (the required answer line is missing).
 
+`partial` and `no_answer` are **not correct**. *(`partial` is a placeholder rule to confirm, like the
+tolerance above.)*
+
 `no_answer` is **not correct**. In the summary it is counted separately and is part of the
 "not correct" side of the paired table.
+
+## Grading in the local app
+
+The app's **Runs** screen has a blind grading view that hides which mode gave each answer and
+shows the answers in a shuffled order. Use it, or the blind sheet, before reading the side-by-side
+comparison. "Not graded" in the app is a blank `manual_grade`.
 
 ## Notes
 

@@ -1,10 +1,12 @@
 """Blind manual grading and the summary. See GRADING.md for the rubric.
 
 1. `export-grading` writes a shuffled sheet with no mode or tool columns, plus a separate key file.
-2. You fill in `manual_grade` (correct / incorrect / no_answer) in the sheet, without opening the key.
+2. You fill in `manual_grade` (correct / incorrect / partial / no_answer) in the sheet, without opening the key.
 3. `merge-grades` copies the grades back into the results CSV using the key.
 4. `summarize` prints the run summary (scores stay pending until every answer is graded) and can
    write the same summary as Markdown, with baseline and tools side by side.
+
+The local app (`finmcp-app`) grades one answer at a time with `save_grade`.
 """
 
 from __future__ import annotations
@@ -18,9 +20,10 @@ from pathlib import Path
 from typing import Any
 
 from .display import Style, field, table
-from .evaluate import MODE_LABELS, answer_status, read_results, write_results_atomic
+from .evaluate import MODE_LABELS, answer_status, csv_safe, read_results, write_results_atomic
 
-GRADES = ("correct", "incorrect", "no_answer")
+GRADES = ("correct", "incorrect", "partial", "no_answer")
+MAX_NOTES_CHARS = 1000
 SHEET_COLUMNS = (
     "grading_id",
     "question_id",
@@ -123,6 +126,27 @@ def merge_grades(results: Path, sheet: Path | None = None, key: Path | None = No
     return 0
 
 
+def save_grade(results: Path, run_id: str, question_id: str, mode: str, grade: str, notes: str) -> None:
+    """Set one row's manual_grade and grader_notes. Every other column is left exactly as it was.
+
+    `grade` is one of GRADES, or "" for not graded. Do not call this while a run is still writing
+    to the same file: the atomic rewrite would cut it off from the running writer.
+    """
+    grade = grade.strip().lower()
+    if grade and grade not in GRADES:
+        raise GradingError(f"grade must be one of {GRADES} or blank")
+    notes = " ".join(notes.split())  # One line, so the CSV stays easy to read in a spreadsheet.
+    if len(notes) > MAX_NOTES_CHARS:
+        raise GradingError(f"grader notes are longer than {MAX_NOTES_CHARS} characters")
+    rows = read_results(results)
+    matches = [r for r in rows if (r["run_id"], r["question_id"], r["mode"]) == (run_id, question_id, mode)]
+    if len(matches) != 1:
+        raise GradingError(f"expected one row for {question_id} ({mode}) in {results.name}, found {len(matches)}")
+    matches[0]["manual_grade"] = grade
+    matches[0]["grader_notes"] = csv_safe(notes)
+    write_results_atomic(results, rows)
+
+
 def mcnemar_exact_p(b: int, c: int) -> float:
     """Two-sided exact McNemar test: a binomial test on the discordant pairs."""
     n = b + c
@@ -133,7 +157,7 @@ def mcnemar_exact_p(b: int, c: int) -> float:
 
 
 MODE_HEADINGS = {"baseline": "Model alone", "tools": "Model with MCP tools"}
-GRADE_LABELS = {"correct": "Correct", "incorrect": "Incorrect", "no_answer": "No answer", "": "Pending"}
+GRADE_LABELS = {"correct": "Correct", "incorrect": "Incorrect", "partial": "Partial", "no_answer": "No answer", "": "Pending"}
 PENDING_NOTE = "Scores are pending until every answer is hand-graded."
 BLIND_NOTE = (
     "This table shows which mode gave each answer. Grade from the blind sheet "
@@ -172,6 +196,7 @@ def build_summary(rows: list[dict[str, str]], results: Path, coverage_text: str 
             "total": len(mode_rows),
             "correct": c["correct"],
             "incorrect": c["incorrect"],
+            "partial": c["partial"],
             "no_answer": c["no_answer"],
             "ungraded": c[""],
             "errors": sum(bool(r["error"]) for r in mode_rows),
@@ -252,6 +277,7 @@ def terminal_summary(summary: dict[str, Any], style: Style) -> str:
     rows = [
         ("Correct", *(m["correct"] for m in modes.values())),
         ("Incorrect", *(m["incorrect"] for m in modes.values())),
+        ("Partial", *(m["partial"] for m in modes.values())),
         ("No answer", *(m["no_answer"] for m in modes.values())),
         ("Not graded yet", *(m["ungraded"] for m in modes.values())),
         ("Run errors", *(m["errors"] for m in modes.values())),
@@ -321,7 +347,8 @@ def markdown_summary(summary: dict[str, Any]) -> str:
 
     out += ["| | " + " | ".join(heads) + " |", "| --- |" + " ---: |" * len(heads)]
     out.append("| **Score** | " + " | ".join(f"**{score(m)}**" for m in modes.values()) + " |")
-    for label, key in (("Correct", "correct"), ("Incorrect", "incorrect"), ("No answer", "no_answer"),
+    for label, key in (("Correct", "correct"), ("Incorrect", "incorrect"), ("Partial", "partial"),
+                       ("No answer", "no_answer"),
                        ("Not graded yet", "ungraded"), ("Run errors", "errors")):
         out.append(f"| {label} | " + " | ".join(str(m[key]) for m in modes.values()) + " |")
     if "tools" in modes:

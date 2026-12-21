@@ -9,6 +9,7 @@ dependencies = [
     "google-genai>=2.33.0",
     "httpx>=0.28.1",
     "pandas>=2.3",
+    "streamlit==1.68.0",
 ]
 
 [dependency-groups]
@@ -20,6 +21,7 @@ dev = [
 [project.scripts]
 finmcp-server = "finmcp_eval.server:main"
 finmcp-eval = "finmcp_eval.evaluate:main"
+finmcp-app = "finmcp_eval.app:launch"
 
 [build-system]
 requires = ["hatchling"]

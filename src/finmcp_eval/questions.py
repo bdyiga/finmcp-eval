@@ -72,13 +72,23 @@ class Question:
 def load_questions(path: Path) -> tuple[list[Question], list[str]]:
     """Return (questions, warnings). Raises QuestionFileError listing every problem, by row number."""
     df = pd.read_csv(path, dtype=str, keep_default_na=False, encoding="utf-8-sig")
-    df.columns = [c.strip() for c in df.columns]
+    questions, warnings, errors = parse_question_frame(df)
+    if errors and errors[0].startswith("missing required columns"):
+        raise QuestionFileError(f"{path}: {errors[0]}")
+    if errors:
+        raise QuestionFileError(f"{path}: {len(errors)} problem(s):\n  " + "\n  ".join(errors))
+    return questions, warnings
+
+
+def parse_question_frame(df: pd.DataFrame) -> tuple[list[Question], list[str], list[str]]:
+    """Validate a question table. Returns (questions, warnings, errors); errors name the CSV row."""
+    df = df.copy()
+    df.columns = [str(c).strip() for c in df.columns]
     missing = [c for c in REQUIRED_COLUMNS if c not in df.columns]
     if missing:
-        raise QuestionFileError(
-            f"{path}: missing required columns: {', '.join(missing)} "
-            f"(see data/questions_template.csv for the full header)"
-        )
+        return [], [], [
+            f"missing required columns: {', '.join(missing)} (see data/questions_template.csv for the full header)"
+        ]
     unknown = [c for c in df.columns if c not in REQUIRED_COLUMNS + OPTIONAL_COLUMNS]
     warnings = [f"ignoring unknown columns: {', '.join(unknown)}"] if unknown else []
 
@@ -162,7 +172,7 @@ def load_questions(path: Path) -> tuple[list[Question], list[str]]:
             )
         )
     if errors:
-        raise QuestionFileError(f"{path}: {len(errors)} problem(s):\n  " + "\n  ".join(errors))
+        return [], warnings, errors
     if len(questions) != EXPECTED_QUESTION_COUNT:
         warnings.append(f"expected {EXPECTED_QUESTION_COUNT} questions, found {len(questions)}")
-    return questions, warnings
+    return questions, warnings, errors

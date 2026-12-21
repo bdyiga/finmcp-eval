@@ -1,0 +1,56 @@
+# FinMCP Eval runs on this computer only.
+[server]
+address = "127.0.0.1"
+port = 8501
+headless = true
+maxUploadSize = 1  # MB; a 30-question CSV is a few KB.
+enableXsrfProtection = true
+enableCORS = true
+
+[browser]
+serverAddress = "127.0.0.1"
+gatherUsageStats = false
+
+[client]
+toolbarMode = "minimal"
+
+[theme]
+base = "light"
+backgroundColor = "#F5F1E8"           # warm ivory
+secondaryBackgroundColor = "#EDE7DA"  # a shade darker, for inputs and table headers
+textColor = "#17232D"                 # ink navy
+primaryColor = "#315B4D"              # deep green: the one interactive accent
+linkColor = "#315B4D"
+borderColor = "#DCD3C1"
+dataframeBorderColor = "#E3DCCD"
+dataframeHeaderBackgroundColor = "#EDE7DA"
+codeBackgroundColor = "#EDE7DA"
+codeTextColor = "#17232D"
+showWidgetBorder = true
+showSidebarBorder = false
+baseRadius = "medium"
+buttonRadius = "medium"
+font = "sans-serif"
+headingFont = "serif"
+codeFont = "monospace"
+headingFontWeights = [500, 500, 500, 600, 600, 600]
+
+# Badges and status text. Text colors are darkened where needed to stay at or above 4.5:1.
+greenColor = "#315B4D"                # deep green
+greenTextColor = "#315B4D"
+greenBackgroundColor = "#E2E9E3"
+blueColor = "#477A78"                 # muted teal: answered, selected fact
+blueTextColor = "#3B6563"
+blueBackgroundColor = "#E1EBE9"
+orangeColor = "#B18A50"               # brass: ambiguous, notes (never body text)
+orangeTextColor = "#735830"
+orangeBackgroundColor = "#F0E6D3"
+yellowColor = "#B18A50"
+yellowTextColor = "#735830"
+yellowBackgroundColor = "#F0E6D3"
+redColor = "#A65343"                  # muted rust: errors and warnings
+redTextColor = "#8F4438"
+redBackgroundColor = "#F3E2DC"
+grayColor = "#65717A"                 # slate: missing data, secondary
+grayTextColor = "#56616A"
+grayBackgroundColor = "#EAE6DE"

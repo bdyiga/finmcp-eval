@@ -23,7 +23,7 @@ import sys
 import time
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
 
 from mcp import Client
 
@@ -66,6 +66,14 @@ EXIT_QUOTA = 3
 
 class ResultsFileError(ValueError):
     pass
+
+
+class RunStopped(Exception):
+    """Raised by a progress callback to stop a run before the next question. Finished rows stay saved."""
+
+
+# Called before each question: (mode, question number within the mode, questions in the mode, question_id).
+ProgressCallback = Callable[[str, int, int, str], None]
 
 
 def make_backend(name: str) -> ChatBackend:
@@ -178,11 +186,13 @@ async def run_eval(
     out_path: Path,
     *,
     server_params: Any = None,
+    progress: ProgressCallback | None = None,
 ) -> dict[str, int]:
     """Run each pending (question, mode) pair once, appending one row as soon as it finishes.
 
     Returns counts: done (already finished before this run), ran, errors, retried.
     Raises QuotaExhausted if the model API keeps refusing; finished rows are already saved.
+    `progress`, if given, is called before each question; it may raise RunStopped to stop the run.
     """
     settings = settings_text(config.generation_settings())
     run_id, keep, dropped = prepare_resume(out_path, questions, backend, settings)
@@ -197,7 +207,10 @@ async def run_eval(
 
         async def run_mode(mode: str, executor: McpToolExecutor | None) -> None:
             pending = [q for q in questions if (q.question_id, mode) not in done]
+            already = len(questions) - len(pending)
             for n, q in enumerate(pending, start=1):
+                if progress is not None:
+                    progress(mode, already + n, len(questions), q.question_id)
                 log.info("%-10s  %*d/%d  %s", MODE_LABELS[mode], len(str(len(pending))), n, len(pending), q.question_id)
                 started = time.monotonic()
                 # Only the question text reaches the model. Metadata columns never do.

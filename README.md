@@ -13,8 +13,10 @@ XBRL tools.
 standard reported metrics, does giving the model an SEC XBRL lookup and a calculator change how many
 it answers correctly? Results apply only to that kind of question.
 
-It is a local command-line project. There is no web dashboard: everything is a CSV, a Markdown file or
-plain terminal output that you can read, diff and check.
+It runs only on your own computer. A local browser app (Streamlit, served on `127.0.0.1`) loads the
+questions, runs the comparison, shows the SEC source behind each answer and records your grades. The
+same steps also work as terminal commands. Everything is saved as a CSV or Markdown file that you can
+read, diff and check.
 
 ## What is compared
 
@@ -34,9 +36,10 @@ Pending. After the 30 questions are chosen by the rule below, committed, run and
 this section with the Markdown summary from
 `finmcp-eval summarize results/run1.csv --coverage results/coverage.csv --markdown results/run1.summary.md`.
 
-| | Model alone | Model with MCP tools |
-| --- | ---: | ---: |
-| **Score** | **— / 30** | **— / 30** |
+| Setup | Correct |
+| --- | ---: |
+| Model alone | — / 30 |
+| Model with MCP tools | — / 30 |
 
 A dash means the answers are not all graded yet. The summary’s “Run details” table records the model,
 model version, settings and run date; add these two lines by hand:
@@ -118,9 +121,10 @@ text color. Color is used only when writing to a terminal. Set `NO_COLOR=1` to t
 finmcp-eval/
 ├── README.md
 ├── GRADING.md                 # the grading rubric; written before any grading
-├── pyproject.toml             # dependencies (mcp pinned to 2.3.0) and the two CLI commands
+├── pyproject.toml             # dependencies (mcp 2.3.0, streamlit 1.68.0 pinned) and the commands
 ├── uv.lock                    # exact resolved versions
 ├── .env.example               # placeholder settings; copy to .env
+├── .streamlit/config.toml     # the app: 127.0.0.1 only, usage statistics off, colors and type
 ├── data/
 │   ├── questions_template.csv # header only
 │   └── questions.csv          # your questions (currently 2 used for the first live check)
@@ -135,16 +139,20 @@ finmcp-eval/
 │   ├── backends.py            # Gemini, plus an optional local Ollama backend
 │   ├── agent.py               # model <-> MCP adapter, tool loop, FINAL ANSWER parsing
 │   ├── questions.py           # question CSV schema and validation
+│   ├── app.py                 # the local app (`finmcp-app`): Questions, Runs, Evidence screens
+│   ├── workbench.py           # the app's logic without the browser: upload checks, runs, evidence, grades
 │   ├── evaluate.py            # the `finmcp-eval` command: validate, fact, run (with resume)
 │   ├── grading.py             # blind grading export/merge and the run summary (terminal and Markdown)
 │   ├── display.py             # plain-text layout for the terminal: fact blocks, tables, markers
 │   ├── prepare.py             # draft the question list from FinanceBench; XBRL coverage check
 │   └── config.py              # settings from environment variables
-└── tests/                     # pytest; no network, credentials or real model calls
+└── tests/                     # pytest; no network, credentials or real model calls (app included)
 ```
 
 The file names differ a little from the original plan (`server.py` rather than `mcp_server.py`, and so
-on) because this repository already had a working first version with these names.
+on) because this repository already had a working first version with these names. The app's spec
+named `evaluation.py` and `storage.py`; that work lives in the existing `evaluate.py` and `grading.py`,
+plus `workbench.py` for what only the app needs.
 
 ## Prerequisites
 
@@ -172,11 +180,62 @@ cp .env.example .env          # Windows PowerShell: Copy-Item .env.example .env
 Edit `.env` and set `GEMINI_API_KEY`, `SEC_CONTACT_NAME` and `SEC_CONTACT_EMAIL`. Every command below
 uses `uv run --env-file .env ...`, so these are read from `.env` without any extra library.
 
+## The local app
+
+```bash
+uv run --env-file .env finmcp-app
+```
+
+Then open <http://127.0.0.1:8501>. Run it from the project folder, so it finds `.streamlit/config.toml`,
+`data/` and `results/`. It serves on `127.0.0.1` only and refuses to start its screens on any other
+address; it has no login, so do not change that. Press Ctrl+C in the terminal to stop it.
+(`uv run --env-file .env streamlit run src/finmcp_eval/app.py` does the same.)
+
+**Questions.** Upload your question CSV (columns as in `data/questions_template.csv`, at most 1 MB),
+or pick a CSV already in `data/`. The app lists any problem by row number (missing columns, blank
+question text, duplicate IDs, invalid fiscal years, unsupported question types, and so on) and runs
+nothing from a file with problems. An upload stays in memory; **Save a copy to the data folder**
+writes it to `data/questions-<date>-<time>.csv` and never overwrites a file. Search and filter the
+list, and open a question to see its details. The correct answer sits in a closed **Reference
+answer** panel for you; it is never sent to the model.
+
+**Runs.** The **New comparison** panel shows whether the Gemini key, model, SEC contact and settings
+are set (never their values). **Run comparison** runs every question in Model alone mode, then With
+MCP tools mode, one request at a time, with the same model and settings. Each answer is saved to a new
+file in `results/` as soon as it arrives, so nothing finished is lost if a request fails. Set
+**Questions to run** to a small number for a first trial. While it runs you see the mode and
+"Question 8 of 30"; **Stop after this question** stops cleanly. Only one run can happen at a time:
+refreshing the page or opening a second tab shows the same run instead of starting another.
+
+Pick a run under **Open a run** to reopen it. If it stopped early or has error rows, load the same
+question CSV and press **Resume this run** (the CLI's resume, with the same rules: same model and
+settings, same question text).
+
+**Grading.** Grade from **Blind grading** first: it shows every answer in a shuffled order without
+saying which mode gave it, as the CLI grading sheet does. Then use **Side by side** to compare the two
+modes per question. Each answer takes one grade (Correct, Incorrect, Partial, No answer, or Not
+graded) and a short note; **Save grade** writes only `manual_grade` and `grader_notes` in that run's
+CSV. Grading is locked while that run is still writing. Each mode's score reads `— / 30` and "Not
+graded" until every answer in the mode is graded; the app draws no chart.
+
+**Evidence.** For any answer, see each MCP tool call: what the model asked for, and what came back,
+marked **Selected fact**, **Ambiguous match**, **Missing data**, **Tool error** or **Calculated**. A
+selected fact shows the metric, value (SEC's sign and units, not rescaled), unit, fiscal year and
+period, filing form and date, XBRL tag, accession number, why it was chosen, and links to the filing
+on EDGAR.
+
+**Before drawing any conclusion** you need to: choose the 30 questions (see "Selecting the 30
+questions"), set the Gemini key and SEC contact in `.env`, run the comparison, and grade every answer
+by hand. The app shows no score until then.
+
 ## Commands
 
 ```bash
 # Tests (no network, no credentials needed)
 uv run pytest
+
+# The local app, on http://127.0.0.1:8501 (see "The local app")
+uv run --env-file .env finmcp-app
 
 # Start the MCP server on stdio. It waits for an MCP client; the evaluation normally starts it for
 # you. Press Ctrl+C to stop.
@@ -372,7 +431,8 @@ tool_results, error, error_message, latency_seconds, manual_grade, grader_notes`
 
 ## Grading and reading the results
 
-The rubric is in [GRADING.md](GRADING.md); grades are `correct`, `incorrect` and `no_answer`.
+The rubric is in [GRADING.md](GRADING.md); grades are `correct`, `incorrect`, `partial` and
+`no_answer` (only `correct` counts toward the score). The app's grade buttons write the same values.
 `export-grading` writes a shuffled sheet with `grading_id`, `question_id`, `question`,
 `correct_answer`, `answer_unit`, `final_answer` and a generic `run_note`, and no mode or tool columns.
 The key that maps each `grading_id` back to its row is a separate file; leave it closed until you are
@@ -393,6 +453,7 @@ GRADES
                 Model alone  Model with MCP tools
 Correct                 [n]                   [n]
 Incorrect               [n]                   [n]
+Partial                 [n]                   [n]
 No answer               [n]                   [n]
 Not graded yet          [n]                   [n]
 Run errors              [n]                   [n]
@@ -499,5 +560,12 @@ Do not compare a Gemini baseline with an Ollama tools run.
   honoring `Retry-After` up to 60 s).
 - **Atomic writes:** cache files, the results file on resume, and merged grades are written to a temp
   file and then swapped in with `os.replace`.
+- **The local app:** Streamlit is bound to `127.0.0.1` in `.streamlit/config.toml` and by
+  `finmcp-app`, and the app stops if it finds any other address. Streamlit's usage statistics are off.
+  Keys stay in the Python process: the page shows only whether a setting is set. Uploads are capped at
+  1 MB, checked as UTF-8 CSV, kept in memory, and never used as a file path; saved copies, results and
+  the cache use names the app chooses. Question text and model output are escaped before display. A
+  run happens in one background thread per app process, so a rerun, refresh or second tab cannot start
+  a second evaluation, and grades cannot be saved to a file that a run is still writing.
 - **Data sent to Gemini:** only public benchmark questions and public SEC data. Do not put
   confidential or private information in the question file.

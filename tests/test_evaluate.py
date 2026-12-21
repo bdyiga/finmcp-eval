@@ -433,7 +433,7 @@ def test_markdown_cells_escape_model_output(tmp_path):
 
 
 def test_summary_rejects_unknown_grade(tmp_path):
-    out = results_file(tmp_path, {("q1", "baseline"): "partial"})
+    out = results_file(tmp_path, {("q1", "baseline"): "half right"})
     with pytest.raises(GradingError):
         summarize(out)
 
