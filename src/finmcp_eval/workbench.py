@@ -446,7 +446,7 @@ def preflight(backend: str) -> list[tuple[str, bool, str]]:
             config.gemini_api_key()
             checks.append(("Gemini API key", True, "Set"))
         except config.ConfigError:
-            checks.append(("Gemini API key", False, "Missing: set GEMINI_API_KEY in .env"))
+            checks.append(("Gemini API key", False, "Set GEMINI_API_KEY in .env"))
     try:
         model = config.gemini_model() if backend == "gemini" else config.ollama_model()
         checks.append(("Model", True, model))

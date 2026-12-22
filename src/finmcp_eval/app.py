@@ -408,7 +408,14 @@ def runs_view() -> None:
     labels = {r.name: r.label for r in runs}
     if st.session_state["open_run"] not in names:
         st.session_state["open_run"] = names[0]
-    st.selectbox("Open a run", names, key="open_run", format_func=labels.get)
+    # The open run lives in its own key: Streamlit drops a widget's key when the widget is not drawn,
+    # and the run must stay open on the Questions and Evidence screens.
+    st.session_state["run_select"] = st.session_state["open_run"]
+
+    def picked() -> None:
+        st.session_state["open_run"] = st.session_state["run_select"]
+
+    st.selectbox("Open a run", names, key="run_select", format_func=labels.get, on_change=picked)
     rows = open_rows()
     if rows is not None:
         run_detail(st.session_state["open_run"], rows)

@@ -210,6 +210,17 @@ def test_evidence_screen_shows_the_sec_source(folders):
     assert "No tools in this mode" in texts(at)
 
 
+def test_open_run_stays_open_when_switching_screens(folders):
+    two_question_run(folders / "results" / "run1.csv")
+    at = start("Runs")
+    at.segmented_control(key="view").set_value("Evidence").run()
+    assert not at.exception, at.exception
+    t = texts(at)
+    assert "No run open" not in t and "Selected fact" in t
+    at.segmented_control(key="view").set_value("Runs").run()
+    assert [m.value for m in at.metric] == ["— / 2", "— / 2"]
+
+
 def test_app_refuses_a_public_address(monkeypatch):
     import streamlit as st
 
