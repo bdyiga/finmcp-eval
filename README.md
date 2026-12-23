@@ -189,6 +189,8 @@ uv run --env-file .env finmcp-app
 Then open <http://127.0.0.1:8501>. Run it from the project folder, so it finds `.streamlit/config.toml`,
 `data/` and `results/`. It serves on `127.0.0.1` only and refuses to start its screens on any other
 address; it has no login, so do not change that. Press Ctrl+C in the terminal to stop it.
+It uses IBM Plex Sans and IBM Plex Mono, bundled in `src/finmcp_eval/static/fonts/` (SIL Open
+Font License) and served by the app itself, so it loads no fonts from the internet.
 (`uv run --env-file .env streamlit run src/finmcp_eval/app.py` does the same.)
 
 **Questions.** Upload your question CSV (columns as in `data/questions_template.csv`, at most 1 MB),

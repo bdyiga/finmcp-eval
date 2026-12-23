@@ -262,3 +262,17 @@ def test_desk_opens_the_evidence_for_the_open_question(folders):
     assert at.session_state["view"] == "Evidence"
     t = texts(at)
     assert "Selected fact" in t and "No run open" not in t
+
+
+def test_bundled_fonts_exist_and_no_font_service_is_called():
+    import tomllib
+
+    root = Path(__file__).resolve().parents[1]
+    config = tomllib.loads((root / ".streamlit" / "config.toml").read_text())
+    assert config["server"]["enableStaticServing"] is True
+    theme = config["theme"]
+    assert "http" not in theme["font"] + theme["headingFont"] + theme["codeFont"]
+    static = root / "src" / "finmcp_eval" / "static"
+    for face in theme["fontFaces"]:
+        assert face["url"].startswith("app/static/fonts/")
+        assert (static / face["url"].removeprefix("app/static/")).is_file(), face["url"]

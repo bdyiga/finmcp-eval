@@ -725,6 +725,7 @@ def launch() -> None:
         "--server.headless", "true",
         "--browser.serverAddress", "127.0.0.1",
         "--browser.gatherUsageStats", "false",
+        "--server.enableStaticServing", "true",  # The bundled IBM Plex fonts in static/fonts.
     ]
     sys.exit(stcli.main())
 
