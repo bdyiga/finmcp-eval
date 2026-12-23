@@ -84,30 +84,59 @@ def open_rows() -> list[dict[str, str]] | None:
         return None
 
 
-def question_picker(ids: list[str], key: str, titles: dict[str, str]) -> str | None:
-    """A question selector with Previous and Next. The choice is shared across screens."""
+def focus(ids: list[str]) -> str | None:
+    """The open question, shared by every screen. Falls back to the first one listed."""
     if not ids:
         return None
     current = st.session_state.get("focus_q")
     if current not in ids:
-        current = ids[0]
-    st.session_state[key] = current
+        current = st.session_state["focus_q"] = ids[0]
+    return current
+
+
+def set_focus(qid: str | None) -> None:
+    if qid:
+        st.session_state["focus_q"] = qid
+        # A new table key drops a row selection that no longer matches the open question.
+        st.session_state["pick_nonce"] = st.session_state.get("pick_nonce", 0) + 1
+
+
+def pick_table(rows: list[dict[str, str]], ids: list[str], key: str, *, height: int = 560) -> None:
+    """The question list. Click a row to open that question; the open one is marked with ▸."""
+    current = st.session_state.get("focus_q")
+    table_key = f"{key}-{st.session_state.get('pick_nonce', 0)}"
+
+    def chosen() -> None:
+        picked = st.session_state[table_key]["selection"]["rows"]
+        if picked:
+            st.session_state["focus_q"] = ids[picked[0]]
+
+    st.dataframe(
+        [{"": "▸" if qid == current else "", **row} for qid, row in zip(ids, rows)],
+        key=table_key, on_select=chosen, selection_mode="single-row", hide_index=True, width="stretch",
+        height=min(38 + 35 * len(rows), height),
+        column_config={"": st.column_config.TextColumn("", width=24), "ID": st.column_config.TextColumn(width=56),
+                       "Question": st.column_config.TextColumn(width="large")},
+    )
+
+
+def step_buttons(ids: list[str], key: str, *, extra: tuple[str, str | None] | None = None) -> None:
+    """Previous and Next through `ids`, plus an optional (label, target) button such as Next to grade."""
+    current = focus(ids)
 
     def step(delta: int) -> None:
-        i = ids.index(st.session_state[key])
-        st.session_state[key] = ids[(i + delta) % len(ids)]
-        st.session_state["focus_q"] = st.session_state[key]
+        i = ids.index(current) if current in ids else 0
+        set_focus(ids[(i + delta) % len(ids)])
 
-    def picked() -> None:
-        st.session_state["focus_q"] = st.session_state[key]
-
-    left, prev, nxt = st.columns([6, 1, 1], vertical_alignment="bottom")
-    with left:
-        st.selectbox("Question", ids, key=key, on_change=picked,
-                     format_func=lambda q: f"{q} · {titles.get(q, '')[:90]}")
-    prev.button("Previous", key=f"{key}-prev", on_click=step, args=(-1,), width="stretch")
-    nxt.button("Next", key=f"{key}-next", on_click=step, args=(1,), width="stretch")
-    return st.session_state[key]
+    cols = st.columns(3 if extra else 2)
+    cols[0].button("Previous", key=f"{key}-prev", on_click=step, args=(-1,), width="stretch")
+    if extra:
+        label, target = extra
+        cols[1].button("Next", key=f"{key}-next", on_click=step, args=(1,), width="stretch")
+        cols[2].button(label, key=f"{key}-extra", on_click=set_focus, args=(target,), type="primary",
+                       disabled=target is None, width="stretch")
+    else:
+        cols[1].button("Next", key=f"{key}-next", on_click=step, args=(1,), width="stretch")
 
 
 # ---------------------------------------------------------------------------
@@ -126,12 +155,15 @@ def render() -> None:
     st.session_state.setdefault("view", "Questions")
     st.session_state.setdefault("open_run", "")
 
-    st.title("FinMCP Eval")
-    st.caption("Compare one model on FinanceBench lookup and calculation questions, alone and with "
-               "two MCP tools: an SEC XBRL facts lookup and a calculator. Check each figure, trace "
-               "its source, and grade by hand.")
-    st.segmented_control("Screen", VIEWS, key="view", required=True, label_visibility="collapsed")
-    st.write("")
+    name_col, nav_col, info_col = st.columns([2, 4, 3], vertical_alignment="center")
+    name_col.markdown("#### FinMCP Eval")
+    with nav_col:
+        st.segmented_control("Screen", VIEWS, key="view", required=True, label_visibility="collapsed")
+    info_col.caption("Local only · 127.0.0.1 · one model, alone and with two MCP tools, graded by hand",
+                     help="Compare one model on FinanceBench lookup and calculation questions, alone and "
+                          "with an SEC XBRL facts lookup and a calculator. Check each figure, trace its "
+                          "source, and grade by hand.")
+    st.divider()
 
     view = st.session_state["view"]
     if view == "Questions":
@@ -148,8 +180,8 @@ def render() -> None:
 
 
 def questions_view() -> None:
-    source_col, check_col = st.columns(2, gap="large")
-    with source_col:
+    list_col, detail_col = st.columns([2, 3], gap="large")
+    with list_col:
         st.subheader("Question set")
         source = st.segmented_control("Source", ("Upload a CSV", "Data folder"), key="q_source",
                                       default="Upload a CSV", required=True)
@@ -167,19 +199,25 @@ def questions_view() -> None:
             if not names:
                 st.caption("No question CSVs in the data folder yet.")
             else:
-                name = st.selectbox("File in the data folder", names, key="q_local")
-                if st.button("Load this file", key="q_local_load"):
+                pick, load = st.columns([3, 1], vertical_alignment="bottom")
+                name = pick.selectbox("File in the data folder", names, key="q_local")
+                if load.button("Load this file", key="q_local_load", width="stretch"):
                     st.session_state["qset"] = wb.read_local_question_file(name)
+        qset = st.session_state.get("qset")
+        validation_panel(qset)
+        shown = question_list(qset) if qset is not None and qset.usable else None
 
-    with check_col:
-        st.subheader("Check")
-        validation_panel(st.session_state.get("qset"))
-
-    qset = st.session_state.get("qset")
-    if qset is None or not qset.usable:
-        return
-    st.divider()
-    question_browser(qset)
+    with detail_col:
+        if shown is None:
+            empty_state("Nothing to show yet", "The question you pick on the left opens here, with its "
+                                               "reference answer and any answers from the open run.")
+        elif not shown:
+            empty_state("No matches", "Try other words or another type.")
+        else:
+            ids = [q.question_id for q in shown]
+            step_buttons(ids, "q_step")
+            qid = focus(ids)
+            question_panel(next(q for q in shown if q.question_id == qid))
 
 
 def validation_panel(qset: wb.QuestionSet | None) -> None:
@@ -213,30 +251,21 @@ def validation_panel(qset: wb.QuestionSet | None) -> None:
                 st.toast(f"Saved as data/{path.name}")
 
 
-def question_browser(qset: wb.QuestionSet) -> None:
-    list_col, detail_col = st.columns([2, 3], gap="large")
-    with list_col:
-        st.subheader("Questions")
-        search = st.text_input("Search", key="q_search", placeholder="ID, company, ticker, metric or words")
-        qtype = st.segmented_control("Type", ("All", "Lookup", "Calculation"), key="q_type",
-                                     default="All", required=True)
-        shown = wb.filter_questions(qset.questions, search, "" if qtype == "All" else qtype.lower())
-        st.caption(f"{len(shown)} of {len(qset.questions)} shown")
-        if shown:
-            st.dataframe(
-                [{"ID": q.question_id, "Type": q.question_type.title(),
-                  "Company": q.company_name or q.ticker, "Metric": ", ".join(q.metrics),
-                  "Year": ", ".join(map(str, q.fiscal_years))} for q in shown],
-                hide_index=True, width="stretch", height=min(38 + 35 * len(shown), 420),
-            )
-    with detail_col:
-        if not shown:
-            empty_state("No matches", "Try other words or another type.")
-            return
-        titles = {q.question_id: q.question for q in shown}
-        qid = question_picker(list(titles), "q_pick", titles)
-        q = next(q for q in shown if q.question_id == qid)
-        question_panel(q)
+def question_list(qset: wb.QuestionSet) -> list[Any]:
+    search = st.text_input("Search", key="q_search", placeholder="ID, company, ticker, metric or words")
+    qtype = st.segmented_control("Type", ("All", "Lookup", "Calculation"), key="q_type",
+                                 default="All", required=True)
+    shown = wb.filter_questions(qset.questions, search, "" if qtype == "All" else qtype.lower())
+    st.caption(f"{len(shown)} of {len(qset.questions)} shown")
+    if shown:
+        focus([q.question_id for q in shown])
+        pick_table(
+            [{"ID": q.question_id, "Type": q.question_type.title(), "Company": q.company_name or q.ticker,
+              "Year": ", ".join(map(str, q.fiscal_years)), "Question": " ".join(q.question.split())[:70]}
+             for q in shown],
+            [q.question_id for q in shown], "q_table", height=460,
+        )
+    return shown
 
 
 def question_panel(q: Any) -> None:
@@ -355,7 +384,9 @@ def evidence_card(ev: wb.Evidence, *, compact: bool = False) -> None:
             if years:
                 st.caption("Years with data: " + ", ".join(md(y) for y in years[-12:]))
         elif ev.kind == "calculated":
-            st.markdown(f"`{md(r.get('expression', ''))}` = **{md(wb.format_value(r.get('result')))}**")
+            expression = str(r.get("expression", ""))
+            shown = f"`{expression}`" if "`" not in expression else md(expression)  # Code spans show text as is.
+            st.markdown(f"{shown} = **{md(wb.format_value(r.get('result')))}**")
             if "rounded_to" in r:
                 st.caption(f"Rounded to {md(r['rounded_to'])} decimal places from {md(r.get('unrounded_result'))}")
         else:
@@ -395,11 +426,11 @@ def grade_form(run_name: str, row: dict[str, str], key: str) -> None:
 
 
 def runs_view() -> None:
-    new_run_panel()
-    progress_panel()
-    st.divider()
-    st.subheader("Runs")
     runs = wb.list_runs()
+    running = manager().status().running
+    with st.expander("New comparison", expanded=not runs or running):
+        new_run_panel()
+    progress_panel()
     if not runs:
         empty_state("No runs yet", "Run a comparison above. Results are saved after every answer, so a run "
                                    "that stops part way can be reopened and resumed.")
@@ -415,17 +446,18 @@ def runs_view() -> None:
     def picked() -> None:
         st.session_state["open_run"] = st.session_state["run_select"]
 
-    st.selectbox("Open a run", names, key="run_select", format_func=labels.get, on_change=picked)
     rows = open_rows()
+    run_col, *score_cols = st.columns([3, 2, 2], vertical_alignment="bottom")
+    with run_col:
+        st.selectbox("Run", names, key="run_select", format_func=labels.get, on_change=picked)
     if rows is not None:
-        run_detail(st.session_state["open_run"], rows)
+        run_detail(st.session_state["open_run"], rows, score_cols)
 
 
 def new_run_panel() -> None:
     mgr = manager()
     qset: wb.QuestionSet | None = st.session_state.get("qset")
-    st.subheader("New comparison")
-    with st.container(border=True):
+    with st.container(border=False):
         left, right = st.columns(2, gap="large")
         with left:
             if qset is None or not qset.usable:
@@ -494,15 +526,28 @@ def progress_panel() -> None:
     panel()
 
 
-def run_detail(name: str, rows: list[dict[str, str]]) -> None:
+def run_detail(name: str, rows: list[dict[str, str]], score_cols: list[Any]) -> None:
     mgr = manager()
     writing = mgr.is_writing(wb.run_path(name))
     first = rows[0] if rows else {}
     if not rows:
         st.caption("This run has no answers yet.")
         return
+
+    cards = wb.score_cards(rows, name)
+    for col, card in zip(score_cols, cards):
+        with col:
+            st.metric(card["title"], card["score"], border=True)
+    graded = wb.graded_count(rows)
+    st.progress(graded / len(rows), text=f"{graded} of {len(rows)} answers graded")
+    for card in cards:
+        c = card["counts"]
+        counts = (f" · Correct {c['correct']} · Incorrect {c['incorrect']} · Partial {c['partial']} · "
+                  f"No answer {c['no_answer']}") if card["graded"] else ""
+        st.caption(f"{card['title']}: {card['note']}{counts}")
     model = " · ".join(x for x in (first.get("backend"), first.get("model"), first.get("model_version")) if x)
-    st.markdown(f"Run `{first.get('run_id', '')}` · {md(model)}")
+    st.caption(f"Run `{first.get('run_id', '')}` · {md(model)}. Scores read — until every answer in a mode "
+               "is graded.")
 
     qset: wb.QuestionSet | None = st.session_state.get("qset")
     missing_or_errors = any(r["error"] for r in rows) or len(rows) < 2 * len({r["question_id"] for r in rows})
@@ -519,41 +564,48 @@ def run_detail(name: str, rows: list[dict[str, str]]) -> None:
         if not can_resume:
             st.caption("To resume, load the same question CSV on the Questions screen.")
 
-    cards = wb.score_cards(rows, name)
-    cols = st.columns(len(cards) or 1)
-    for col, card in zip(cols, cards):
-        with col:
-            st.metric(card["title"], card["score"], border=True)
-            st.caption(card["note"])
-            if card["graded"]:
-                c = card["counts"]
-                st.caption(f"Correct {c['correct']} · Incorrect {c['incorrect']} · Partial {c['partial']} · "
-                           f"No answer {c['no_answer']}")
-
     view = st.segmented_control("View", ("Side by side", "Blind grading"), key="run_view",
                                 default="Side by side", required=True)
     if view == "Blind grading":
         blind_grading(name, rows)
     else:
-        side_by_side(name, rows)
+        review_desk(name, rows)
 
 
-def side_by_side(name: str, rows: list[dict[str, str]]) -> None:
+def review_desk(name: str, rows: list[dict[str, str]]) -> None:
+    """The question list on the left; the open question, both answers and their grades on the right."""
     pairs = wb.pair_rows(rows)
-    st.caption("This view shows which mode gave each answer. Use Blind grading first if you want to grade "
-               "without knowing.")
-    st.dataframe(wb.overview_table(pairs), hide_index=True, width="stretch",
-                 height=min(38 + 35 * len(pairs), 460))
-    titles = {p.question_id: p.question for p in pairs}
-    qid = question_picker(list(titles), "run_pick", titles)
-    pair = next(p for p in pairs if p.question_id == qid)
-    with st.container(border=True):
+    list_col, detail_col = st.columns([2, 3], gap="large")
+    with list_col:
+        counts = {f: len(wb.filter_pairs(pairs, f)) for f in wb.DESK_FILTERS}
+        which = st.segmented_control(
+            "Show", wb.DESK_FILTERS, key="desk_filter", default="all", required=True,
+            format_func=lambda f: f"{wb.DESK_FILTER_NAMES[f]} {counts[f]}", label_visibility="collapsed",
+        )
+        shown = wb.filter_pairs(pairs, which)
+        if shown:
+            focus([p.question_id for p in shown])
+            pick_table(wb.desk_rows(shown), [p.question_id for p in shown], f"desk-{name}")
+            st.caption("Grades: Model alone and With tools. Facts: what the SEC lookup found for the tools "
+                       "answer (OK, AMBIGUOUS, MISSING or ERROR).")
+    with detail_col:
+        if not shown:
+            empty_state("Nothing here", "Every answer is graded." if which == "to_grade"
+                        else "No answer has an error or an evidence flag.")
+            return
+        ids = [p.question_id for p in shown]
+        qid = focus(ids)
+        step_buttons(ids, f"desk-{name}", extra=("Next to grade", wb.next_to_grade(pairs, qid)))
+        pair = next(p for p in shown if p.question_id == qid)
+        st.caption(f"{pair.question_id} · {pair.question_type.title()}")
         st.markdown(f"### {md(pair.question)}")
         with st.expander("Reference answer (for the reviewer)"):
             st.markdown(md(pair.correct_answer) + (f" · {md(pair.answer_unit)}" if pair.answer_unit else ""))
-        cols = st.columns(2, gap="large")
+        st.caption("This view shows which mode gave each answer. Use Blind grading first if you want to grade "
+                   "without knowing.")
+        cols = st.columns(2, gap="medium")
         for col, mode in zip(cols, MODES):
-            with col:
+            with col, st.container(border=True):
                 st.markdown(f"**{wb.MODE_NAMES[mode]}**")
                 row = pair.rows.get(mode)
                 if row is None:
@@ -562,9 +614,26 @@ def side_by_side(name: str, rows: list[dict[str, str]]) -> None:
                 answer_block(row)
                 tool_use_caption(row)
                 if mode == "tools":
-                    with st.expander("View SEC source"):
-                        evidence_list(row, compact=True)
+                    evidence_summary(row)
                 grade_form(name, row, f"{name}-{qid}-{mode}")
+
+
+def evidence_summary(row: dict[str, str]) -> None:
+    """One line per tool call under the tools answer, with a way to open the full evidence."""
+    items, problem = wb.evidence_for(row)
+    if problem or not items:
+        return
+    for ev, line in zip(items, wb.evidence_rows(items)):
+        color = EVIDENCE_COLOR[ev.kind]
+        first = line["Metric"] or line["Tool"]
+        what = " · ".join(x for x in (first, line["Value"]) if x)
+        st.markdown(f":{color}-badge[{line['Status']}] {md(what)}")
+
+    def open_evidence() -> None:
+        st.session_state["view"] = "Evidence"
+        st.session_state["ev_mode"] = "tools"
+
+    st.button("Open the evidence", key=f"ev-open-{row['question_id']}", on_click=open_evidence)
 
 
 def blind_grading(name: str, rows: list[dict[str, str]]) -> None:
@@ -610,28 +679,35 @@ def evidence_view() -> None:
     if not rows:
         empty_state("No answers yet", "This run has not saved any answers yet.")
         return
-    st.caption(f"Run `{rows[0]['run_id']}` · `{st.session_state['open_run']}`")
     pairs = wb.pair_rows(rows)
-    titles = {p.question_id: p.question for p in pairs}
-    qid = question_picker(list(titles), "ev_pick", titles)
-    pair = next(p for p in pairs if p.question_id == qid)
-    mode = st.segmented_control("Mode", MODES, key="ev_mode", default="tools", required=True,
-                                format_func=wb.MODE_NAMES.get)
-    st.markdown(f"### {md(pair.question)}")
-    row = pair.rows.get(mode)
-    if row is None:
-        st.caption("This mode has not answered this question yet.")
-        return
-    answer_col, ev_col = st.columns([2, 3], gap="large")
-    with answer_col:
+    ids = [p.question_id for p in pairs]
+    list_col, detail_col = st.columns([2, 3], gap="large")
+    with list_col:
+        st.caption(f"Run `{rows[0]['run_id']}` · `{st.session_state['open_run']}`")
+        focus(ids)
+        pick_table([{"ID": p.question_id, "Facts": wb.fact_status(p.rows.get("tools")),
+                     "Question": " ".join(p.question.split())[:70]} for p in pairs], ids, "ev_table")
+    with detail_col:
+        step_buttons(ids, "ev_step")
+        qid = focus(ids)
+        pair = next(p for p in pairs if p.question_id == qid)
+        mode = st.segmented_control("Mode", MODES, key="ev_mode", default="tools", required=True,
+                                    format_func=wb.MODE_NAMES.get)
+        st.markdown(f"### {md(pair.question)}")
+        row = pair.rows.get(mode)
+        if row is None:
+            st.caption("This mode has not answered this question yet.")
+            return
         answer_block(row)
         tool_use_caption(row)
-    with ev_col:
         if mode == "baseline":
             empty_state("No tools in this mode", "The model answered alone, so there are no tool calls or "
                                                  "sources to check.")
-        else:
-            evidence_list(row)
+            return
+        items, problem = wb.evidence_for(row)
+        if items and not problem:
+            st.dataframe(wb.evidence_rows(items), hide_index=True, width="stretch")
+        evidence_list(row)
 
 
 # ---------------------------------------------------------------------------

@@ -229,3 +229,36 @@ def test_app_refuses_a_public_address(monkeypatch):
     at = AppTest.from_file(APP, default_timeout=30)
     at.run()
     assert "only runs on this computer" in at.error[0].value
+
+
+# --- Review desk ------------------------------------------------------------------------------
+
+
+def test_desk_next_to_grade_and_filters(folders):
+    from app_fixtures import result_row, write_results
+
+    write_results(folders / "results" / "run1.csv",
+                  [result_row("t1", m, manual_grade="correct") for m in ("baseline", "tools")]
+                  + [result_row(q, m) for q in ("t2", "t3") for m in ("baseline", "tools")])
+    at = start("Runs")
+    assert any("Synthetic test question t1?" in m.value.replace("\\", "") for m in at.markdown)
+    button(at, "Next to grade").click().run()
+    assert not at.exception, at.exception
+    assert at.session_state["focus_q"] == "t2"
+    assert "2 of 6 answers graded" in str(at.get("progress")[0].proto.text)
+
+    at.segmented_control(key="desk_filter").set_value("to_grade").run()
+    assert not at.exception, at.exception
+    at.segmented_control(key="desk_filter").set_value("flags").run()
+    assert "No answer has an error or an evidence flag." in texts(at)
+
+
+def test_desk_opens_the_evidence_for_the_open_question(folders):
+    two_question_run(folders / "results" / "run1.csv")
+    at = start("Runs")
+    assert "OK" in texts(at)  # The one-line fact summary under the tools answer.
+    button(at, "Open the evidence").click().run()
+    assert not at.exception, at.exception
+    assert at.session_state["view"] == "Evidence"
+    t = texts(at)
+    assert "Selected fact" in t and "No run open" not in t

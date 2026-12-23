@@ -196,10 +196,14 @@ or pick a CSV already in `data/`. The app lists any problem by row number (missi
 question text, duplicate IDs, invalid fiscal years, unsupported question types, and so on) and runs
 nothing from a file with problems. An upload stays in memory; **Save a copy to the data folder**
 writes it to `data/questions-<date>-<time>.csv` and never overwrites a file. Search and filter the
-list, and open a question to see its details. The correct answer sits in a closed **Reference
+list on the left, and click a row (or use **Previous** and **Next**) to open a question on the right. The correct answer sits in a closed **Reference
 answer** panel for you; it is never sent to the model.
 
-**Runs.** The **New comparison** panel shows whether the Gemini key, model, SEC contact and settings
+**Runs.** The screens are laid out as a review desk: the question list stays on the left and the
+open question fills the right, so you always see where you are and what is left. The question you
+open stays open when you switch screens.
+
+The **New comparison** panel (open it at the top of Runs) shows whether the Gemini key, model, SEC contact and settings
 are set (never their values). **Run comparison** runs every question in Model alone mode, then With
 MCP tools mode, one request at a time, with the same model and settings. Each answer is saved to a new
 file in `results/` as soon as it arrives, so nothing finished is lost if a request fails. Set
@@ -207,18 +211,22 @@ file in `results/` as soon as it arrives, so nothing finished is lost if a reque
 "Question 8 of 30"; **Stop after this question** stops cleanly. Only one run can happen at a time:
 refreshing the page or opening a second tab shows the same run instead of starting another.
 
-Pick a run under **Open a run** to reopen it. If it stopped early or has error rows, load the same
+Pick a run under **Run** to reopen it. If it stopped early or has error rows, load the same
 question CSV and press **Resume this run** (the CLI's resume, with the same rules: same model and
 settings, same question text).
 
 **Grading.** Grade from **Blind grading** first: it shows every answer in a shuffled order without
-saying which mode gave it, as the CLI grading sheet does. Then use **Side by side** to compare the two
-modes per question. Each answer takes one grade (Correct, Incorrect, Partial, No answer, or Not
+saying which mode gave it, as the CLI grading sheet does. Then use **Side by side**: the list shows each
+question's grade in both modes and what the SEC lookup found (`OK`, `AMBIGUOUS`, `MISSING` or
+`ERROR`), and can be cut to **To grade** or **Evidence flags**. The right side shows both answers
+with their grade forms, and a line per tool call under the tools answer. **Next to grade** jumps to
+the next question with an answer still to grade, and **Open the evidence** opens the full sources. Each answer takes one grade (Correct, Incorrect, Partial, No answer, or Not
 graded) and a short note; **Save grade** writes only `manual_grade` and `grader_notes` in that run's
 CSV. Grading is locked while that run is still writing. Each mode's score reads `— / 30` and "Not
 graded" until every answer in the mode is graded; the app draws no chart.
 
-**Evidence.** For any answer, see each MCP tool call: what the model asked for, and what came back,
+**Evidence.** The list marks each question's worst tool result. For any answer, a table gives one
+line per MCP tool call, and below it each call in full: what the model asked for, and what came back,
 marked **Selected fact**, **Ambiguous match**, **Missing data**, **Tool error** or **Calculated**. A
 selected fact shows the metric, value (SEC's sign and units, not rescaled), unit, fiscal year and
 period, filing form and date, XBRL tag, accession number, why it was chosen, and links to the filing
