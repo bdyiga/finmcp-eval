@@ -6,13 +6,14 @@ where a test needs a run in progress.
 
 from __future__ import annotations
 
+import html
 import re
 from pathlib import Path
 
 import pytest
 from streamlit.testing.v1 import AppTest
 
-from app_fixtures import questions_csv, two_question_run
+from app_fixtures import questions_csv, result_row, two_question_run, write_results
 from finmcp_eval import workbench as wb
 from finmcp_eval.evaluate import RESULT_COLUMNS, read_results
 
@@ -375,3 +376,67 @@ def test_a_side_by_side_note_never_shows_in_blind_grading(folders):
     t = texts(at)
     assert "With MCP tools" not in t.split("Answers from both modes")[-1]
     assert "Undo" not in [b.label for b in at.button]
+
+
+# --- Review desk layout ------------------------------------------------------------------------
+
+
+def html_text(at: AppTest) -> str:
+    return "\n".join(h.proto.body for h in at.get("html"))
+
+
+def test_question_list_shows_the_full_question_and_opens_it_with_one_click(folders):
+    long_q = "What was Synthetic Corp's total revenue in fiscal 2023, as reported in its annual 10-K filing, in USD millions?"
+    write_results(folders / "results" / "run1.csv",
+                  [result_row(q, m, question=long_q if q == "t2" else f"Short {q}?") for q in ("t1", "t2")
+                   for m in ("baseline", "tools")])
+    at = start("Runs")
+    assert html.escape(long_q) in html_text(at)  # The whole question, not cut off.
+    assert not at.dataframe  # No table with a checkbox column for picking a row.
+    at.button(key="open-desk-run1_csv-t2").click().run()
+    assert not at.exception, at.exception
+    assert at.session_state["focus_q"] == "t2"
+    assert any(long_q in m.value.replace("\\", "") for m in at.markdown)
+
+
+def test_list_text_is_escaped_so_it_is_shown_and_never_run(folders):
+    write_results(folders / "results" / "run1.csv",
+                  [result_row("t1", m, question="<b>bold</b> & <script>x()</script>?") for m in ("baseline", "tools")])
+    at = start("Runs")
+    body = html_text(at)
+    assert "<script>" not in body and "&lt;script&gt;" in body
+
+
+def test_top_row_keeps_run_details_a_tap_away_and_blind_hides_them(folders):
+    two_question_run(folders / "results" / "run1.csv")
+    at = start("Runs")
+    labels = [p.proto.popover.label for p in at.get("popover")]
+    assert labels == ["Run details", "New comparison"]
+    assert re.search(r"Model alone: ", texts(at))  # Per-mode counts, inside Run details.
+    at.segmented_control(key="run_view").set_value("Blind grading").run()
+    assert not re.search(r"(Model alone|With MCP tools): ", texts(at))
+    assert at.selectbox(key="run_select")  # The run picker is still there.
+
+
+def test_answered_badge_only_shows_for_a_problem(folders):
+    write_results(folders / "results" / "run1.csv",
+                  [result_row("t1", "baseline"),
+                   result_row("t1", "tools", error="api_error", error_message="quota", final_answer="", answer="")])
+    at = start("Runs")
+    badges = [b.proto.body for b in at.get("badge")] if at.get("badge") else []
+    shown = " ".join(str(b) for b in badges) + texts(at)
+    assert "Answered" not in shown and "Error" in shown
+
+
+def test_grade_keys_stay_on_model_alone_once_both_answers_are_graded(folders):
+    path = two_question_run(folders / "results" / "run1.csv")
+    at = start("Runs")
+    at.button(key="grade-run1.csv-t1-baseline-correct").click().run()
+    at.session_state["focus_q"] = "t1"
+    at.run()
+    at.button(key="grade-run1.csv-t1-tools-correct").click().run()
+    at.session_state["focus_q"] = "t1"
+    at.run()
+    keyed = {b.key: b.proto.shortcut for b in at.button if b.key and b.key.startswith("grade-")}
+    assert keyed["grade-run1.csv-t1-baseline-incorrect"] == "2" and not keyed["grade-run1.csv-t1-tools-incorrect"]
+    assert graded(path, "t1", "tools")["manual_grade"] == "correct"

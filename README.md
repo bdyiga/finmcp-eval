@@ -207,7 +207,10 @@ The correct answer sits in a closed **Reference answer** panel for you; it is ne
 open question fills the right, so you always see where you are and what is left. The question you
 open stays open when you switch screens.
 
-The **New comparison** panel (open it at the top of Runs) shows whether the Gemini key, model, SEC contact and settings
+The top row of Runs holds the two scores, the answers graded, the view (**Side by side** or **Blind
+grading**), **Run details** (the run picker, model, and per-mode counts) and **New comparison**.
+
+The **New comparison** panel (it opens by itself when there are no runs or one is running) shows whether the Gemini key, model, SEC contact and settings
 are set (never their values). **Run comparison** runs every question in Model alone mode, then With
 MCP tools mode, one request at a time, with the same model and settings. Each answer is saved to a new
 file in `results/` as soon as it arrives, so nothing finished is lost if a request fails. Set
@@ -215,18 +218,19 @@ file in `results/` as soon as it arrives, so nothing finished is lost if a reque
 "Question 8 of 30"; **Stop after this question** stops cleanly. Only one run can happen at a time:
 refreshing the page or opening a second tab shows the same run instead of starting another.
 
-Pick a run under **Run** to reopen it. If it stopped early or has error rows, load the same
+Pick a run under **Run details** to reopen it. If it stopped early or has error rows, load the same
 question CSV and press **Resume this run** (the CLI's resume, with the same rules: same model and
 settings, same question text).
 
 **Grading.** Grade from **Blind grading** first: it shows every answer in a shuffled order without
 saying which mode gave it, as the CLI grading sheet does. While you grade there, the per-mode scores
-and counts are hidden too, since they would change with each grade and give the mode away; only the
-total ("6 of 60 answers graded") shows.
+and counts are hidden too (also inside **Run details**), since they would change with each grade and
+give the mode away; only the total ("6 of 60 answers graded") shows.
 
-Then use **Side by side**, the review desk. The list on the left shows each question's grade in both
-modes and what the SEC lookup found for the tools answer (`OK`, `AMBIGUOUS`, `MISSING` or `ERROR`),
-and can be cut to **To grade** or **Evidence flags**. The right side shows the question, the reference
+Then use **Side by side**, the review desk. The list on the left shows each question in full, and
+under it the grade in both modes and what the SEC lookup found for the tools answer (`OK`,
+`AMBIGUOUS`, `MISSING` or `ERROR`); click a row to open it. It can be cut to **To grade** or
+**Evidence flags**. The right side shows the question, the reference
 answer, and both answers next to each other, each with its tool-call count. Under the tools answer is
 one line per tool call (status, metric, value); **Source** opens that call in full in a pop-up, and
 **Open the evidence** goes to the Evidence screen.
@@ -250,7 +254,7 @@ Keys (they do nothing while you are typing in a box):
 
 | Key | What it does |
 | --- | --- |
-| `1` `2` `3` `4` | Correct, Incorrect, Partial, No answer, for the answer still to grade |
+| `1` `2` `3` `4` | Correct, Incorrect, Partial, No answer, for the answer still to grade (Model alone once both are graded); the numbers show on those buttons |
 | `←` `→` | Previous and next question (previous and next answer in blind grading) |
 | `N` | Next question with an answer still to grade |
 | `U` | Undo the last grade |

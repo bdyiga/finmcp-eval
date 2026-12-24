@@ -331,7 +331,7 @@ def filter_pairs(pairs: list[Pair], which: str) -> list[Pair]:
 
 
 def desk_rows(pairs: list[Pair]) -> list[dict[str, str]]:
-    """The question list on the review desk. Question text is shortened for the list only."""
+    """The question list on the review desk, with the full question text."""
     out = []
     for p in pairs:
         text = " ".join(p.question.split())
@@ -340,7 +340,7 @@ def desk_rows(pairs: list[Pair]) -> list[dict[str, str]]:
             "Model alone": grade_mark(p.rows.get("baseline")),
             "With tools": grade_mark(p.rows.get("tools")),
             "Facts": fact_status(p.rows.get("tools")),
-            "Question": text if len(text) <= 70 else text[:69] + "…",
+            "Question": text,
         })
     return out
 
