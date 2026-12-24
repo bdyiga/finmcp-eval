@@ -6,6 +6,7 @@ where a test needs a run in progress.
 
 from __future__ import annotations
 
+import re
 from pathlib import Path
 
 import pytest
@@ -155,7 +156,8 @@ def test_run_in_progress_shows_progress_and_locks_controls(folders, monkeypatch)
     assert any("Question 8 of 30" in str(p.proto.text) for p in at.get("progress"))
     assert button(at, "Run comparison").disabled
     assert "Grading opens when this run has finished." in t
-    assert all(b.disabled for b in at.get("form_submit_button") if b.label == "Save grade")
+    grade_buttons = [b for b in at.button if b.key and b.key.startswith("grade-")]
+    assert grade_buttons and all(b.disabled for b in grade_buttons)
 
 
 # --- Completed run and grading ------------------------------------------------------------------
@@ -170,9 +172,9 @@ def test_completed_run_shows_not_graded_then_saves_a_grade(folders):
     assert t.count("Not graded") >= 2
     assert "t1-baseline-answer" in "".join(str(h.proto.body) for h in at.get("html"))
 
-    at.radio(key="grade-run1.csv-t1-baseline").set_value("correct")
-    at.text_input(key="notes-run1.csv-t1-baseline").input("Matches the reference")
-    next(b for b in at.get("form_submit_button") if b.form_id == "form-run1.csv-t1-baseline").click().run()
+    at.button(key="grade-run1.csv-t1-baseline-correct").click().run()
+    assert not at.exception, at.exception
+    at.text_input(key="notes-run1.csv-t1-baseline").input("Matches the reference").run()
     assert not at.exception, at.exception
 
     after = read_results(path)
@@ -229,3 +231,147 @@ def test_app_refuses_a_public_address(monkeypatch):
     at = AppTest.from_file(APP, default_timeout=30)
     at.run()
     assert "only runs on this computer" in at.error[0].value
+
+
+# --- Review desk ------------------------------------------------------------------------------
+
+
+def test_desk_next_to_grade_and_filters(folders):
+    from app_fixtures import result_row, write_results
+
+    write_results(folders / "results" / "run1.csv",
+                  [result_row("t1", m, manual_grade="correct") for m in ("baseline", "tools")]
+                  + [result_row(q, m) for q in ("t2", "t3") for m in ("baseline", "tools")])
+    at = start("Runs")
+    assert any("Synthetic test question t1?" in m.value.replace("\\", "") for m in at.markdown)
+    button(at, "Next to grade").click().run()
+    assert not at.exception, at.exception
+    assert at.session_state["focus_q"] == "t2"
+    assert "2 of 6 answers graded" in str(at.get("progress")[0].proto.text)
+
+    at.segmented_control(key="desk_filter").set_value("to_grade").run()
+    assert not at.exception, at.exception
+    at.segmented_control(key="desk_filter").set_value("flags").run()
+    assert "No answer has an error or an evidence flag." in texts(at)
+
+
+def test_desk_opens_the_evidence_for_the_open_question(folders):
+    two_question_run(folders / "results" / "run1.csv")
+    at = start("Runs")
+    assert "OK" in texts(at)  # The one-line fact summary under the tools answer.
+    button(at, "Open the evidence").click().run()
+    assert not at.exception, at.exception
+    assert at.session_state["view"] == "Evidence"
+    t = texts(at)
+    assert "Selected fact" in t and "No run open" not in t
+
+
+def test_bundled_fonts_exist_and_no_font_service_is_called():
+    import tomllib
+
+    root = Path(__file__).resolve().parents[1]
+    config = tomllib.loads((root / ".streamlit" / "config.toml").read_text())
+    assert config["server"]["enableStaticServing"] is True
+    theme = config["theme"]
+    assert "http" not in theme["font"] + theme["headingFont"] + theme["codeFont"]
+    static = root / "src" / "finmcp_eval" / "static"
+    for face in theme["fontFaces"]:
+        assert face["url"].startswith("app/static/fonts/")
+        assert (static / face["url"].removeprefix("app/static/")).is_file(), face["url"]
+
+
+# --- One-click grading ----------------------------------------------------------------------
+
+
+def graded(path, qid, mode):
+    return next(r for r in read_results(path) if (r["question_id"], r["mode"]) == (qid, mode))
+
+
+def test_one_click_grade_clears_on_second_click_and_undo_restores(folders):
+    path = two_question_run(folders / "results" / "run1.csv")
+    at = start("Runs")
+    at.button(key="grade-run1.csv-t1-baseline-incorrect").click().run()
+    assert graded(path, "t1", "baseline")["manual_grade"] == "incorrect"
+    assert "Saved Incorrect for Model alone on t1." in texts(at)
+    button(at, "Undo").click().run()
+    assert graded(path, "t1", "baseline")["manual_grade"] == ""
+    at.button(key="grade-run1.csv-t1-baseline-correct").click().run()
+    at.button(key="grade-run1.csv-t1-baseline-correct").click().run()  # Same grade again clears it.
+    assert graded(path, "t1", "baseline")["manual_grade"] == ""
+    assert not at.exception, at.exception
+
+
+def test_grading_both_answers_moves_to_the_next_question(folders):
+    two_question_run(folders / "results" / "run1.csv")
+    at = start("Runs")
+    at.button(key="grade-run1.csv-t1-baseline-correct").click().run()
+    assert at.session_state["focus_q"] == "t1"  # One answer left on this question.
+    at.button(key="grade-run1.csv-t1-tools-partial").click().run()
+    assert at.session_state["focus_q"] == "t2"
+    assert "Now on t2." in texts(at)
+
+
+def test_grade_keys_follow_the_answer_still_to_grade(folders):
+    two_question_run(folders / "results" / "run1.csv")
+    at = start("Runs")
+    keyed = {b.key: b.proto.shortcut for b in at.button if b.key and b.key.startswith("grade-")}
+    assert keyed["grade-run1.csv-t1-baseline-correct"] == "1" and not keyed["grade-run1.csv-t1-tools-correct"]
+    at.button(key="grade-run1.csv-t1-baseline-correct").click().run()
+    at.session_state["focus_q"] = "t1"
+    at.run()
+    keyed = {b.key: b.proto.shortcut for b in at.button if b.key and b.key.startswith("grade-")}
+    assert keyed["grade-run1.csv-t1-tools-correct"] == "1" and not keyed["grade-run1.csv-t1-baseline-correct"]
+    assert {b.label: b.proto.shortcut for b in at.button}["Next to grade"].lower() == "n"
+
+
+def test_quick_notes_are_saved_with_the_typed_note_and_keep_the_grade(folders):
+    path = two_question_run(folders / "results" / "run1.csv")
+    at = start("Runs")
+    at.button(key="grade-run1.csv-t1-baseline-correct").click().run()
+    at.session_state["focus_q"] = "t1"
+    at.run()
+    at.text_input(key="notes-run1.csv-t1-baseline").input("checked twice").run()
+    at.button_group(key="tags-run1.csv-t1-baseline").set_value(["Rounding", "Wrong year"]).run()
+    assert not at.exception, at.exception
+    row = graded(path, "t1", "baseline")
+    assert row["manual_grade"] == "correct" and row["grader_notes"] == "Wrong year; Rounding; checked twice"
+
+
+def test_blind_grading_keys_and_notes_never_name_the_mode(folders):
+    path = two_question_run(folders / "results" / "run1.csv")
+    at = start("Runs")
+    at.segmented_control(key="run_view").set_value("Blind grading").run()
+    first = at.session_state["blind-run1.csv"]
+    grade_keys = [b.key for b in at.button if b.key and b.key.startswith("grade-")]
+    qid, mode = grade_keys[0].split("-")[-3:-1]
+    at.button(key=next(k for k in grade_keys if k.endswith("-correct"))).click().run()
+    assert graded(path, qid, mode)["manual_grade"] == "correct"
+    t = texts(at)
+    assert "Saved Correct for answer 1." in t
+    # Nothing in blind grading may show which mode an answer came from, not even per-mode counts.
+    assert not re.search(r"(Model alone|With MCP tools): ", t)
+    assert len(at.metric) == 0
+    assert "tool call" not in t and "Source" not in [b.label for b in at.button]
+    assert at.session_state["blind-run1.csv"] != first  # Moved on to the next answer to grade.
+
+
+def test_source_opens_the_full_fact_without_leaving_the_desk(folders):
+    two_question_run(folders / "results" / "run1.csv")
+    at = start("Runs")
+    assert "Selected fact" not in texts(at)
+    at.button(key="peek-t1-1").click().run()
+    assert not at.exception, at.exception
+    t = texts(at)
+    assert at.session_state["view"] == "Runs"
+    assert "PaymentsToAcquirePropertyPlantAndEquipment" in t and "-1,577,000,000" in t
+
+
+def test_a_side_by_side_note_never_shows_in_blind_grading(folders):
+    two_question_run(folders / "results" / "run1.csv")
+    at = start("Runs")
+    at.button(key="grade-run1.csv-t1-tools-correct").click().run()
+    assert "Saved Correct for With MCP tools on t1." in texts(at)
+    at.segmented_control(key="run_view").set_value("Blind grading").run()
+    t = texts(at)
+    assert "With MCP tools" not in t.split("Answers from both modes")[-1]
+    assert "Undo" not in [b.label for b in at.button]

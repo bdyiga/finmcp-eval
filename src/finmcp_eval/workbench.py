@@ -275,6 +275,211 @@ def overview_table(pairs: list[Pair]) -> pd.DataFrame:
     return pd.DataFrame.from_records(records)
 
 
+# ---------------------------------------------------------------------------
+# The review desk: one line per question on the left, the open question on the right
+# ---------------------------------------------------------------------------
+
+DESK_FILTERS = ("all", "to_grade", "flags")
+DESK_FILTER_NAMES = {"all": "All", "to_grade": "To grade", "flags": "Evidence flags"}
+# Status words for one tool call, as in the terminal output and run summary.
+FACT_MARKERS = {"selected": "OK", "calculated": "OK", "ambiguous": "AMBIGUOUS", "missing": "MISSING", "error": "ERROR"}
+_MARKER_ORDER = ("ERROR", "MISSING", "AMBIGUOUS")  # Worst first.
+
+
+def grade_mark(row: dict[str, str] | None) -> str:
+    """The grade of one answer for a table cell: a grade name, "—" if not graded, "" if not run."""
+    if row is None:
+        return ""
+    grade = row["manual_grade"].strip().lower()
+    return GRADE_NAMES[grade] if grade in GRADES else "—"
+
+
+def fact_status(row: dict[str, str] | None) -> str:
+    """One word for what the tools found behind an answer: the worst marker, or "3 OK"."""
+    if row is None or row["mode"] != "tools":
+        return ""
+    if row["error"]:
+        return "Run error"
+    items, problem = evidence_for(row)
+    if problem:
+        return "Unreadable"
+    if not items:
+        return "No calls"
+    markers = [FACT_MARKERS[ev.kind] for ev in items]
+    for worst in _MARKER_ORDER:
+        if worst in markers:
+            return worst
+    return f"{len(markers)} OK"
+
+
+def needs_grading(pair: Pair) -> bool:
+    return any(not r["manual_grade"].strip() for r in pair.rows.values())
+
+
+def has_flag(pair: Pair) -> bool:
+    """True when an answer errored or a tool call came back ambiguous, missing or failed."""
+    return any(r["error"] for r in pair.rows.values()) or fact_status(pair.rows.get("tools")) in (
+        "Run error", "Unreadable", *_MARKER_ORDER)
+
+
+def filter_pairs(pairs: list[Pair], which: str) -> list[Pair]:
+    if which == "to_grade":
+        return [p for p in pairs if needs_grading(p)]
+    if which == "flags":
+        return [p for p in pairs if has_flag(p)]
+    return list(pairs)
+
+
+def desk_rows(pairs: list[Pair]) -> list[dict[str, str]]:
+    """The question list on the review desk. Question text is shortened for the list only."""
+    out = []
+    for p in pairs:
+        text = " ".join(p.question.split())
+        out.append({
+            "ID": p.question_id,
+            "Model alone": grade_mark(p.rows.get("baseline")),
+            "With tools": grade_mark(p.rows.get("tools")),
+            "Facts": fact_status(p.rows.get("tools")),
+            "Question": text if len(text) <= 70 else text[:69] + "…",
+        })
+    return out
+
+
+def next_to_grade(pairs: list[Pair], current: str) -> str | None:
+    """The next question after `current` (wrapping round) with an ungraded answer, or None."""
+    ids = [p.question_id for p in pairs]
+    start = ids.index(current) + 1 if current in ids else 0
+    for p in pairs[start:] + pairs[:start]:
+        if needs_grading(p) and p.question_id != current:
+            return p.question_id
+    return None
+
+
+def active_mode(pair: Pair) -> str | None:
+    """The answer the grade keys act on: the first mode, in run order, that is not graded yet."""
+    for mode in MODES:
+        row = pair.rows.get(mode)
+        if row is not None and not row["manual_grade"].strip():
+            return mode
+    return None
+
+
+# Quick notes: short reasons a grader often writes. They are kept in grader_notes as plain text,
+# joined with "; ", so the CSV and the CLI read them like any other note.
+QUICK_NOTES = ("Right value", "Wrong year", "Wrong units", "Rounding")
+
+
+def split_notes(notes: str) -> tuple[list[str], str]:
+    """(quick notes found, the rest of the note as typed)."""
+    parts = [p.strip() for p in display_text(notes).split(";") if p.strip()]
+    tags = [p for p in parts if p in QUICK_NOTES]
+    return tags, "; ".join(p for p in parts if p not in QUICK_NOTES)
+
+
+def join_notes(tags: list[str], free: str) -> str:
+    ordered = [t for t in QUICK_NOTES if t in tags]
+    return "; ".join([*ordered, *([free.strip()] if free.strip() else [])])
+
+
+# ---------------------------------------------------------------------------
+# Gap to the reference: a hint for the grader, never a grade
+# ---------------------------------------------------------------------------
+
+_NUMBER_RE = re.compile(r"(?<![\w.])([-−]?)\$?(\d{1,3}(?:,\d{3})+|\d+)(\.\d+)?(?![\w])")
+_SCALES = (
+    (re.compile(r"\b(percent|pct)\b|%"), "percent", 1.0),
+    (re.compile(r"\b(trillions?|tn)\b"), "amount", 1e12),
+    (re.compile(r"\b(billions?|bn)\b"), "amount", 1e9),
+    (re.compile(r"\b(millions?|mn|mm)\b"), "amount", 1e6),
+    (re.compile(r"\b(thousands?)\b"), "amount", 1e3),
+)
+_CURRENCIES = re.compile(r"\b(usd|eur|gbp|jpy|cad|chf|cny|aud)\b|[€£¥]")
+
+
+def _read_figure(text: str) -> tuple[float, str, float, str] | None:
+    """(value, kind, scale, currency) when the text holds exactly one number and clear units."""
+    text = display_text(text).lower().replace("−", "-")
+    numbers = _NUMBER_RE.findall(text)
+    if len(numbers) != 1:
+        return None
+    sign, whole, frac = numbers[0]
+    value = float(whole.replace(",", "") + frac) * (-1 if sign else 1)
+    found = {(kind, scale) for pattern, kind, scale in _SCALES if pattern.search(text)}
+    if len(found) > 1:
+        return None  # "million" and "billion" in one answer: not safe to read.
+    kind, scale = next(iter(found)) if found else ("plain", 1.0)
+    currencies = {m.group(0) for m in _CURRENCIES.finditer(text)}
+    if len(currencies) > 1:
+        return None
+    return value, kind, scale, next(iter(currencies), "")
+
+
+def _trim(x: float, places: int) -> str:
+    return f"{x:,.{places}f}".rstrip("0").rstrip(".")
+
+
+def reference_gap(final_answer: str, correct_answer: str, answer_unit: str = "") -> str:
+    """How far an answer is from the reference, as a short hint, or "" when units can't be read safely.
+
+    It compares only when both sides hold exactly one number and their units agree, or both have none:
+    percent with percent, amounts with amounts (thousand, million, billion are converted), and the same
+    currency if both name one. It never decides a grade.
+    """
+    answer = _read_figure(final_answer)
+    reference = _read_figure(f"{correct_answer} {answer_unit}")
+    if answer is None or reference is None:
+        return ""
+    a, a_kind, a_scale, a_cur = answer
+    r, r_kind, r_scale, r_cur = reference
+    if a_kind != r_kind or (a_cur and r_cur and a_cur != r_cur):
+        return ""
+    if r_kind == "plain" and (a_scale != r_scale):
+        return ""
+    a, r = a * a_scale, r * r_scale
+    if r == 0 or (a < 0) != (r < 0):
+        return ""
+    if abs(a - r) <= abs(r) * 1e-9:
+        return "Matches the reference"
+    side = "above" if abs(a) > abs(r) else "below"
+    if r_kind == "percent":
+        return f"{_trim(abs(a - r), 2)} points {side} the reference"
+    pct = abs(a - r) / abs(r) * 100
+    return f"{'less than 0.1' if pct < 0.05 else _trim(pct, 1)}% {side} the reference"
+
+
+def graded_count(rows: list[dict[str, str]]) -> int:
+    return sum(bool(r["manual_grade"].strip()) for r in rows)
+
+
+def evidence_rows(items: list[Evidence]) -> list[dict[str, str]]:
+    """One line per tool call for the facts table on the Evidence screen."""
+    out = []
+    for ev in items:
+        r = ev.result
+        if ev.kind == "calculated":
+            value, filing, source = format_value(r.get("result")), "", str(r.get("expression") or "")
+        elif ev.kind == "ambiguous":
+            n = len([c for c in r.get("candidates") or [] if isinstance(c, dict)])
+            value = f"{n} candidates" if n else ""
+            filing = ""
+            source = ":".join(str(x) for x in (r.get("taxonomy"), r.get("tag")) if x)
+        else:
+            value = format_value(r.get("value"))
+            filing = " · ".join(str(x) for x in (r.get("form"), r.get("filed")) if x)
+            source = ":".join(str(x) for x in (r.get("taxonomy"), r.get("tag")) if x)
+        args = ev.args if isinstance(ev.args, dict) else {}
+        out.append({
+            "Call": str(ev.number),
+            "Status": FACT_MARKERS[ev.kind],
+            "Tool": ev.tool or "unknown",
+            "Metric": str(r.get("metric") or args.get("metric") or ""),
+            "Value": value,
+            "Filing": filing,
+            "Tag or expression": source,
+        })
+    return out
+
+
 def short_answer(row: dict[str, str] | None) -> str:
     if row is None:
         return "Not run yet"

@@ -124,7 +124,8 @@ finmcp-eval/
 ├── pyproject.toml             # dependencies (mcp 2.3.0, streamlit 1.68.0 pinned) and the commands
 ├── uv.lock                    # exact resolved versions
 ├── .env.example               # placeholder settings; copy to .env
-├── .streamlit/config.toml     # the app: 127.0.0.1 only, usage statistics off, colors and type
+├── .streamlit/config.toml     # the app: 127.0.0.1 only, usage statistics off, colors and the bundled fonts
+├── docs/images/               # app pictures on made-up preview data
 ├── data/
 │   ├── questions_template.csv # header only
 │   └── questions.csv          # your questions (currently 2 used for the first live check)
@@ -140,6 +141,7 @@ finmcp-eval/
 │   ├── agent.py               # model <-> MCP adapter, tool loop, FINAL ANSWER parsing
 │   ├── questions.py           # question CSV schema and validation
 │   ├── app.py                 # the local app (`finmcp-app`): Questions, Runs, Evidence screens
+│   ├── static/fonts/          # IBM Plex Sans and Mono (WOFF2, SIL Open Font License), served by the app
 │   ├── workbench.py           # the app's logic without the browser: upload checks, runs, evidence, grades
 │   ├── evaluate.py            # the `finmcp-eval` command: validate, fact, run (with resume)
 │   ├── grading.py             # blind grading export/merge and the run summary (terminal and Markdown)
@@ -189,6 +191,8 @@ uv run --env-file .env finmcp-app
 Then open <http://127.0.0.1:8501>. Run it from the project folder, so it finds `.streamlit/config.toml`,
 `data/` and `results/`. It serves on `127.0.0.1` only and refuses to start its screens on any other
 address; it has no login, so do not change that. Press Ctrl+C in the terminal to stop it.
+It uses IBM Plex Sans and IBM Plex Mono, bundled in `src/finmcp_eval/static/fonts/` (SIL Open
+Font License) and served by the app itself, so it loads no fonts from the internet.
 (`uv run --env-file .env streamlit run src/finmcp_eval/app.py` does the same.)
 
 **Questions.** Upload your question CSV (columns as in `data/questions_template.csv`, at most 1 MB),
@@ -196,10 +200,14 @@ or pick a CSV already in `data/`. The app lists any problem by row number (missi
 question text, duplicate IDs, invalid fiscal years, unsupported question types, and so on) and runs
 nothing from a file with problems. An upload stays in memory; **Save a copy to the data folder**
 writes it to `data/questions-<date>-<time>.csv` and never overwrites a file. Search and filter the
-list, and open a question to see its details. The correct answer sits in a closed **Reference
-answer** panel for you; it is never sent to the model.
+list on the left, and click a row (or use **Previous** and **Next**) to open a question on the right.
+The correct answer sits in a closed **Reference answer** panel for you; it is never sent to the model.
 
-**Runs.** The **New comparison** panel shows whether the Gemini key, model, SEC contact and settings
+**Runs.** The screens are laid out as a review desk: the question list stays on the left and the
+open question fills the right, so you always see where you are and what is left. The question you
+open stays open when you switch screens.
+
+The **New comparison** panel (open it at the top of Runs) shows whether the Gemini key, model, SEC contact and settings
 are set (never their values). **Run comparison** runs every question in Model alone mode, then With
 MCP tools mode, one request at a time, with the same model and settings. Each answer is saved to a new
 file in `results/` as soon as it arrives, so nothing finished is lost if a request fails. Set
@@ -207,18 +215,61 @@ file in `results/` as soon as it arrives, so nothing finished is lost if a reque
 "Question 8 of 30"; **Stop after this question** stops cleanly. Only one run can happen at a time:
 refreshing the page or opening a second tab shows the same run instead of starting another.
 
-Pick a run under **Open a run** to reopen it. If it stopped early or has error rows, load the same
+Pick a run under **Run** to reopen it. If it stopped early or has error rows, load the same
 question CSV and press **Resume this run** (the CLI's resume, with the same rules: same model and
 settings, same question text).
 
 **Grading.** Grade from **Blind grading** first: it shows every answer in a shuffled order without
-saying which mode gave it, as the CLI grading sheet does. Then use **Side by side** to compare the two
-modes per question. Each answer takes one grade (Correct, Incorrect, Partial, No answer, or Not
-graded) and a short note; **Save grade** writes only `manual_grade` and `grader_notes` in that run's
-CSV. Grading is locked while that run is still writing. Each mode's score reads `— / 30` and "Not
-graded" until every answer in the mode is graded; the app draws no chart.
+saying which mode gave it, as the CLI grading sheet does. While you grade there, the per-mode scores
+and counts are hidden too, since they would change with each grade and give the mode away; only the
+total ("6 of 60 answers graded") shows.
 
-**Evidence.** For any answer, see each MCP tool call: what the model asked for, and what came back,
+Then use **Side by side**, the review desk. The list on the left shows each question's grade in both
+modes and what the SEC lookup found for the tools answer (`OK`, `AMBIGUOUS`, `MISSING` or `ERROR`),
+and can be cut to **To grade** or **Evidence flags**. The right side shows the question, the reference
+answer, and both answers next to each other, each with its tool-call count. Under the tools answer is
+one line per tool call (status, metric, value); **Source** opens that call in full in a pop-up, and
+**Open the evidence** goes to the Evidence screen.
+
+Grading is one click:
+
+- Each answer has four grade buttons: **Correct**, **Incorrect**, **Partial** and **No answer**. A
+  click saves at once (only `manual_grade` and `grader_notes` in that run's CSV change). Clicking the
+  same grade again clears it.
+- Once both answers to a question are graded, the desk moves on to the next question still to grade.
+  A line says what was saved, with **Undo**.
+- **Note**: tap a quick note (Right value, Wrong year, Wrong units, Rounding) or type your own; it is
+  saved as soon as you press Enter or leave the box, and the grade is kept.
+- Under each answer, a small line gives the gap to the reference, such as "4.9% below the reference"
+  or "Matches the reference". It appears only when both hold exactly one number with units that can
+  be read safely (percent with percent; thousands, millions and billions converted; the same currency),
+  and says nothing otherwise. It is a hint for you; it never sets or suggests a grade, and the
+  1% tolerance in [GRADING.md](GRADING.md) is still applied by you.
+
+Keys (they do nothing while you are typing in a box):
+
+| Key | What it does |
+| --- | --- |
+| `1` `2` `3` `4` | Correct, Incorrect, Partial, No answer, for the answer still to grade |
+| `←` `→` | Previous and next question (previous and next answer in blind grading) |
+| `N` | Next question with an answer still to grade |
+| `U` | Undo the last grade |
+| `E` | Open the evidence for the open question |
+| `Esc` | Close the source pop-up |
+
+Grading is locked while that run is still writing. Each mode's score reads `— / 30` until every
+answer in the mode is graded; the app draws no chart.
+
+![The review desk on made-up preview data](docs/images/app-review-desk.png)
+*The review desk, on made-up preview data (Test Corp, Sample Co, Example Inc are not real companies,
+and these are not results).*
+
+![Blind grading on made-up preview data](docs/images/app-blind-grading.png)
+*Blind grading, on the same made-up data: one answer at a time, with no mode, tool calls or per-mode
+scores shown.*
+
+**Evidence.** The list marks each question's worst tool result. For any answer, a table gives one
+line per MCP tool call, and below it each call in full: what the model asked for, and what came back,
 marked **Selected fact**, **Ambiguous match**, **Missing data**, **Tool error** or **Calculated**. A
 selected fact shows the metric, value (SEC's sign and units, not rescaled), unit, fiscal year and
 period, filing form and date, XBRL tag, accession number, why it was chosen, and links to the filing
@@ -432,7 +483,8 @@ tool_results, error, error_message, latency_seconds, manual_grade, grader_notes`
 ## Grading and reading the results
 
 The rubric is in [GRADING.md](GRADING.md); grades are `correct`, `incorrect`, `partial` and
-`no_answer` (only `correct` counts toward the score). The app's grade buttons write the same values.
+`no_answer` (only `correct` counts toward the score). The app's grade buttons write the same values,
+and its quick notes go into `grader_notes` as plain text (for example `Wrong year; Rounding`).
 `export-grading` writes a shuffled sheet with `grading_id`, `question_id`, `question`,
 `correct_answer`, `answer_unit`, `final_answer` and a generic `run_note`, and no mode or tool columns.
 The key that maps each `grading_id` back to its row is a separate file; leave it closed until you are

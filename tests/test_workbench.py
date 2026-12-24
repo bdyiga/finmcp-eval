@@ -368,3 +368,99 @@ def test_same_questions_requires_identical_text(tmp_path):
     assert wb.same_questions(rows, qs)
     assert not wb.same_questions([result_row("t1", "baseline", question="Changed?")], qs)
     write_results(tmp_path / "x.csv", rows)
+
+
+# --- Review desk ------------------------------------------------------------------------
+
+
+def desk_pairs():
+    ambiguous = {"status": "ambiguous", "metric": "revenue", "message": "Two values match.", "candidates": []}
+    rows = [
+        result_row("t1", "baseline", manual_grade="correct"),
+        result_row("t1", "tools", manual_grade="correct"),
+        result_row("t2", "baseline"),
+        result_row("t2", "tools", tool_results=json.dumps([ambiguous])),
+        result_row("t3", "baseline", manual_grade="incorrect"),
+        result_row("t3", "tools", error="quota", error_message="Quota reached"),
+    ]
+    return wb.pair_rows(rows)
+
+
+def test_desk_rows_show_grades_and_the_worst_fact_marker():
+    rows = {r["ID"]: r for r in wb.desk_rows(desk_pairs())}
+    assert rows["t1"]["Model alone"] == "Correct" and rows["t1"]["Facts"] == "1 OK"
+    assert rows["t2"]["With tools"] == "—" and rows["t2"]["Facts"] == "AMBIGUOUS"
+    assert rows["t3"]["Model alone"] == "Incorrect" and rows["t3"]["Facts"] == "Run error"
+
+
+def test_desk_filters_and_next_to_grade():
+    pairs = desk_pairs()
+    assert [p.question_id for p in wb.filter_pairs(pairs, "to_grade")] == ["t2", "t3"]
+    assert [p.question_id for p in wb.filter_pairs(pairs, "flags")] == ["t2", "t3"]
+    assert [p.question_id for p in wb.filter_pairs(pairs, "all")] == ["t1", "t2", "t3"]
+    assert wb.next_to_grade(pairs, "t1") == "t2"
+    assert wb.next_to_grade(pairs, "t3") == "t2"  # Wraps round.
+    graded = wb.pair_rows([result_row("t1", m, manual_grade="correct") for m in ("baseline", "tools")])
+    assert wb.next_to_grade(graded, "t1") is None
+
+
+def test_evidence_rows_one_line_per_call():
+    row = result_row(
+        "t1", "tools",
+        tool_calls=json.dumps([{"name": "get_financial_fact", "args": {"metric": "revenue"}, "ok": True},
+                               {"name": "calculate", "args": {}, "ok": True},
+                               {"name": "get_financial_fact", "args": {"metric": "net_income"}, "ok": True}]),
+        tool_results=json.dumps([{"status": "ok", "metric": "revenue", "value": 1200, "form": "10-K",
+                                  "filed": "2024-02-15", "taxonomy": "us-gaap", "tag": "Revenues"},
+                                 {"expression": "1200 / 1000 - 1", "result": 0.2},
+                                 {"status": "not_found", "message": "No fact."}]),
+    )
+    items, problem = wb.evidence_for(row)
+    lines = wb.evidence_rows(items)
+    assert not problem and [x["Status"] for x in lines] == ["OK", "OK", "MISSING"]
+    assert lines[0]["Value"] == "1,200" and lines[0]["Tag or expression"] == "us-gaap:Revenues"
+    assert lines[1]["Tag or expression"] == "1200 / 1000 - 1"
+    assert lines[2]["Metric"] == "net_income"  # Taken from the request when the result has none.
+    assert wb.fact_status(row) == "MISSING"
+
+
+# --- Gap to the reference and quick notes ------------------------------------------------------
+
+
+@pytest.mark.parametrize(("answer", "ref", "unit", "hint"), [
+    ("1500 USD millions", "1577", "USD millions", "4.9% below the reference"),
+    ("1,577 USD millions", "1577", "USD millions", "Matches the reference"),
+    ("18.5 percent", "20.0", "percent", "1.5 points below the reference"),
+    ("20.0%", "20", "percent", "Matches the reference"),
+    ("5.4 USD billions", "5600", "USD millions", "3.6% below the reference"),
+    ("310 USD millions", "305", "USD millions", "1.6% above the reference"),
+])
+def test_reference_gap_compares_when_units_are_clear(answer, ref, unit, hint):
+    assert wb.reference_gap(answer, ref, unit) == hint
+
+
+@pytest.mark.parametrize(("answer", "ref", "unit"), [
+    ("UNKNOWN", "5.6", "USD billions"),                      # No number.
+    ("1577", "1577", "USD millions"),                         # Answer gives no scale.
+    ("1577 EUR millions", "1577", "USD millions"),            # Different currency.
+    ("-1577 USD millions", "1577", "USD millions"),           # Different sign.
+    ("Revenue was 1200 in fiscal 2023", "1200", "USD millions"),  # Two numbers.
+    ("0.42", "42", "percent"),                                # A ratio against a percent.
+    ("1.2 million or 1.2 billion", "1.2", "USD billions"),    # Two scales.
+])
+def test_reference_gap_says_nothing_when_units_are_unclear(answer, ref, unit):
+    assert wb.reference_gap(answer, ref, unit) == ""
+
+
+def test_quick_notes_round_trip():
+    tags, free = wb.split_notes("Rounding; checked twice; Wrong year")
+    assert tags == ["Rounding", "Wrong year"] and free == "checked twice"
+    assert wb.join_notes(tags, free) == "Wrong year; Rounding; checked twice"
+    assert wb.join_notes([], "") == ""
+
+
+def test_active_mode_is_the_first_answer_still_to_grade():
+    pair = wb.pair_rows([result_row("t1", "baseline", manual_grade="correct"), result_row("t1", "tools")])[0]
+    assert wb.active_mode(pair) == "tools"
+    done = wb.pair_rows([result_row("t1", m, manual_grade="correct") for m in ("baseline", "tools")])[0]
+    assert wb.active_mode(done) is None
