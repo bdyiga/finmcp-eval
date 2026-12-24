@@ -1,0 +1,8 @@
+{
+  "sample": true,
+  "label": "Sample data, not results",
+  "note": "Made-up companies, figures and grades. No real run has been graded yet.",
+  "questions": "sample-questions.csv",
+  "run": "sample-run.csv",
+  "graded_at_start": ["t01/baseline", "t01/tools", "t02/baseline", "t02/tools", "t06/baseline"]
+}

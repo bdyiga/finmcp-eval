@@ -1,0 +1,7 @@
+question_id,question,correct_answer,answer_unit,ticker,cik,metric,fiscal_year,doc_type,question_type,financebench_id,company_name,notes
+t01,"What was Test Corp's capital expenditure in fiscal 2023, in USD millions?",412,USD millions,TEST,,capital_expenditures,2023,10-K,lookup,,Test Corp,Made up for the demo
+t02,"What was Sample Co's revenue in fiscal 2022, in USD millions?",1200,USD millions,SMPL,,revenue,2022,10-K,lookup,,Sample Co,Made up for the demo
+t03,By what percent did Test Corp's revenue change from fiscal 2022 to 2023?,20.0,percent,TEST,,revenue,2022;2023,10-K,calculation,,Test Corp,Made up for the demo
+t04,"What were Example Inc's total assets at the end of fiscal 2023, in USD billions?",5.6,USD billions,EXMP,,total_assets,2023,10-K,lookup,,Example Inc,Made up for the demo
+t05,"What was Test Corp's net income in fiscal 2021, in USD millions?",96,USD millions,TEST,,net_income,2021,10-K,lookup,,Test Corp,Made up for the demo
+t06,What were Sample Co's gross profit (in USD millions) and gross margin in fiscal 2023?,567 USD millions; 42.0 percent,,SMPL,,gross_profit;revenue,2023,10-K,calculation,,Sample Co,Made up for the demo

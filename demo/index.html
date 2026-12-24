@@ -1,0 +1,31 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; font-src 'self'; img-src 'self'; connect-src 'self'; base-uri 'none'; form-action 'none'">
+<meta name="description" content="Click through the FinMCP Eval review desk: one model, the same finance questions, with and without SEC data tools.">
+<meta name="theme-color" content="#F5F1E8">
+<title>FinMCP Eval demo</title>
+<!-- Every path is relative, so the page works under https://<user>.github.io/finmcp-eval/. -->
+<link rel="icon" href="favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="demo.css">
+<script src="demo.js" defer></script>
+</head>
+<body>
+<header class="top">
+  <h1>FinMCP Eval</h1>
+  <nav id="nav" aria-label="Screens">
+    <a href="#questions">Questions</a>
+    <a href="#runs">Runs</a>
+    <a href="#evidence">Evidence</a>
+    <a href="#comparison">Comparison</a>
+  </nav>
+  <p class="where"><span id="label"></span> <a href="https://github.com/bdyiga/finmcp-eval">GitHub</a></p>
+</header>
+<main id="main"><p class="empty">Loading the demo…</p></main>
+<noscript><p class="empty">This demo needs JavaScript.</p></noscript>
+<div id="live" class="sr" aria-live="polite"></div>
+<dialog id="source" aria-labelledby="source-title"></dialog>
+</body>
+</html>
