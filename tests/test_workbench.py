@@ -422,3 +422,45 @@ def test_evidence_rows_one_line_per_call():
     assert lines[1]["Tag or expression"] == "1200 / 1000 - 1"
     assert lines[2]["Metric"] == "net_income"  # Taken from the request when the result has none.
     assert wb.fact_status(row) == "MISSING"
+
+
+# --- Gap to the reference and quick notes ------------------------------------------------------
+
+
+@pytest.mark.parametrize(("answer", "ref", "unit", "hint"), [
+    ("1500 USD millions", "1577", "USD millions", "4.9% below the reference"),
+    ("1,577 USD millions", "1577", "USD millions", "Matches the reference"),
+    ("18.5 percent", "20.0", "percent", "1.5 points below the reference"),
+    ("20.0%", "20", "percent", "Matches the reference"),
+    ("5.4 USD billions", "5600", "USD millions", "3.6% below the reference"),
+    ("310 USD millions", "305", "USD millions", "1.6% above the reference"),
+])
+def test_reference_gap_compares_when_units_are_clear(answer, ref, unit, hint):
+    assert wb.reference_gap(answer, ref, unit) == hint
+
+
+@pytest.mark.parametrize(("answer", "ref", "unit"), [
+    ("UNKNOWN", "5.6", "USD billions"),                      # No number.
+    ("1577", "1577", "USD millions"),                         # Answer gives no scale.
+    ("1577 EUR millions", "1577", "USD millions"),            # Different currency.
+    ("-1577 USD millions", "1577", "USD millions"),           # Different sign.
+    ("Revenue was 1200 in fiscal 2023", "1200", "USD millions"),  # Two numbers.
+    ("0.42", "42", "percent"),                                # A ratio against a percent.
+    ("1.2 million or 1.2 billion", "1.2", "USD billions"),    # Two scales.
+])
+def test_reference_gap_says_nothing_when_units_are_unclear(answer, ref, unit):
+    assert wb.reference_gap(answer, ref, unit) == ""
+
+
+def test_quick_notes_round_trip():
+    tags, free = wb.split_notes("Rounding; checked twice; Wrong year")
+    assert tags == ["Rounding", "Wrong year"] and free == "checked twice"
+    assert wb.join_notes(tags, free) == "Wrong year; Rounding; checked twice"
+    assert wb.join_notes([], "") == ""
+
+
+def test_active_mode_is_the_first_answer_still_to_grade():
+    pair = wb.pair_rows([result_row("t1", "baseline", manual_grade="correct"), result_row("t1", "tools")])[0]
+    assert wb.active_mode(pair) == "tools"
+    done = wb.pair_rows([result_row("t1", m, manual_grade="correct") for m in ("baseline", "tools")])[0]
+    assert wb.active_mode(done) is None
