@@ -64,6 +64,16 @@ def cache_dir() -> Path:
     return Path(_env("FINMCP_CACHE_DIR") or "cache").resolve()
 
 
+def results_dir() -> Path:
+    """Where the local app writes and lists results files."""
+    return Path(_env("FINMCP_RESULTS_DIR") or "results").resolve()
+
+
+def data_dir() -> Path:
+    """Where the local app lists question CSVs and saves an uploaded one when asked."""
+    return Path(_env("FINMCP_DATA_DIR") or "data").resolve()
+
+
 def cache_ttl_days() -> float:
     return _float("FINMCP_CACHE_TTL_DAYS", 30.0, 0.0, 3650.0)
 

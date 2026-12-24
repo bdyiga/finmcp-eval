@@ -114,7 +114,7 @@ def test_missing_columns(tmp_path):
 def test_validate_command(tmp_path, capsys):
     p = write(tmp_path, HEADER + "\n" + row() + "\n")
     assert main(["validate", "--questions", str(p)]) == 0
-    assert "OK: 1 questions" in capsys.readouterr().out
+    assert "OK  1 question in" in capsys.readouterr().out
     bad = write(tmp_path, HEADER + "\n" + row(doc="8-K") + "\n", "bad.csv")
     assert main(["validate", "--questions", str(bad)]) == 2
     assert "doc_type" in capsys.readouterr().err
@@ -378,19 +378,62 @@ def test_summary_counts_and_paired_table(tmp_path, capsys):
         ("q4", "baseline"): "correct",  # q4 tools is ungraded.
     }
     out = results_file(tmp_path, grades)
-    assert summarize(out) == 0
+    md = tmp_path / "summary.md"
+    assert summarize(out, markdown=md) == 0
     text = capsys.readouterr().out
-    assert "| Model alone (baseline) | 2 / 4 | 1 | 1 | 4 | 0 |" in text
-    assert "| Model with MCP tools | 3 / 3 | 0 | 0 | 3 | 1 |" in text
-    assert "Paired table (3 questions graded in both modes)" in text
-    assert "| Baseline correct | 1 | 0 |" in text
-    assert "| Baseline not correct | 2 | 0 |" in text
-    assert "tools fixed 2 and broke 0" in text
+    assert "\x1b[" not in text  # Not a terminal, so no color codes.
+    lines = text.splitlines()
+    assert lines[0] == "FINMCP EVAL · RUN SUMMARY"
+    # Baseline is fully graded, so it shows a score; tools still has one ungraded answer, so it shows a dash.
+    assert lines[2].split() == ["Model", "alone", "2", "/", "4"]
+    assert lines[3].split()[:6] == ["Model", "with", "MCP", "tools", "—", "/"]
+    assert "1 of 4 answers not graded yet" in lines[3]
+    assert "Scores are pending until every answer is hand-graded." in text
+    assert "PAIRED RESULTS · 3 QUESTIONS GRADED IN BOTH MODES" in text
+    assert "Tools fixed 2 and broke 0" in text
     assert "called a tool on 3 of 4 questions (6 calls in all)" in text
+    assert any(l.split() == ["q4", "With", "tools", "Complete", "Pending"] for l in lines)
+
+    m = md.read_text(encoding="utf-8")
+    assert m.startswith("# FinMCP Eval · Run summary\n")
+    assert "| | Model alone | Model with MCP tools |" in m
+    assert "| **Score** | **2 / 4** | **— / 4** |" in m
+    assert "| Correct | 2 | 3 |" in m
+    assert "| Not graded yet | 0 | 1 |" in m
+    assert "| Baseline correct | 1 | 0 |" in m
+    assert "| Baseline not correct | 2 | 0 |" in m
+    assert "| q2 | 5 (USD) | q2 value | Incorrect | q2 value | Correct |" in m
+    assert "Grade from the blind sheet" in m
+
+
+def test_summary_is_pending_before_grading(tmp_path, capsys):
+    out = results_file(tmp_path, error={("q2", "tools"): "backend_error"})
+    md = tmp_path / "s.md"
+    assert summarize(out, markdown=md) == 0
+    text = capsys.readouterr().out
+    assert "Paired" not in text and "PAIRED" not in text
+    assert "1 row; rerun" in text
+    m = md.read_text(encoding="utf-8")
+    assert "| **Score** | **— / 4** | **— / 4** |" in m
+    assert "Error (backend_error)" in m
+    assert "Scores are pending" in m
+    for digit_score in ("0 / 4", "1 / 4", "2 / 4", "3 / 4", "4 / 4"):
+        assert digit_score not in m and digit_score not in text
+
+
+def test_markdown_cells_escape_model_output(tmp_path):
+    from finmcp_eval.grading import build_summary, markdown_summary
+
+    out = results_file(tmp_path)
+    rows = read_results(out)
+    rows[0]["final_answer"] = "a | b\nnext line"
+    m = markdown_summary(build_summary(rows, out))
+    assert "a \\| b next line" in m
+    assert all(line.count("|") - line.count("\\|") in (0, 3, 4, 7) for line in m.splitlines() if line.startswith("|"))
 
 
 def test_summary_rejects_unknown_grade(tmp_path):
-    out = results_file(tmp_path, {("q1", "baseline"): "partial"})
+    out = results_file(tmp_path, {("q1", "baseline"): "half right"})
     with pytest.raises(GradingError):
         summarize(out)
 

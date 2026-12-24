@@ -1,11 +1,22 @@
 # FinMCP Eval
 
-**The question this project tests:** On 30 FinanceBench 10-K lookup and calculation questions about
-standard reported metrics, does giving the model an SEC XBRL lookup and a calculator change how many
-it answers correctly?
+A small, auditable benchmark for comparing a language model’s financial answers with and without SEC
+XBRL tools.
 
-Results apply only to that kind of question. Nothing here claims the tools help until the
-evaluation has been run on the chosen 30 questions and graded by hand.
+**Trace the figure. Check the answer.**
+
+> **Results: pending.** No benchmark run has been completed and hand-graded yet, so nothing here says
+> whether the tools change accuracy. Scores appear only after you run the questions and grade every
+> answer yourself.
+
+**The question this project tests:** on 30 FinanceBench 10-K lookup and calculation questions about
+standard reported metrics, does giving the model an SEC XBRL lookup and a calculator change how many
+it answers correctly? Results apply only to that kind of question.
+
+It runs only on your own computer. A local browser app (Streamlit, served on `127.0.0.1`) loads the
+questions, runs the comparison, shows the SEC source behind each answer and records your grades. The
+same steps also work as terminal commands. Everything is saved as a CSV or Markdown file that you can
+read, diff and check.
 
 ## What is compared
 
@@ -21,17 +32,88 @@ seed and the token limit. Answers are graded by hand, blind to the mode. There i
 
 ## Results
 
-Not run yet. Fill this in from `finmcp-eval summarize` after the 30 questions are chosen by the
-rule below, committed, run and hand-graded.
+Pending. After the 30 questions are chosen by the rule below, committed, run and hand-graded, replace
+this section with the Markdown summary from
+`finmcp-eval summarize results/run1.csv --coverage results/coverage.csv --markdown results/run1.summary.md`.
 
 | Setup | Correct |
 | --- | ---: |
 | Model alone | — / 30 |
 | Model with MCP tools | — / 30 |
 
-Paired table, tool use and XBRL coverage: _(paste from `finmcp-eval summarize --coverage ...`)_
+A dash means the answers are not all graded yet. The summary’s “Run details” table records the model,
+model version, settings and run date; add these two lines by hand:
 
-Model: ____ · Model version: ____ · Run date: ____ · Grader(s): ____ · Questions dropped: none
+Grader(s): ____ · Questions dropped: none
+
+## Check a figure
+
+`finmcp-eval fact` looks up one reported figure with the same code the MCP tool uses, and shows where it
+came from. Values are in SEC’s raw units (dollars, not millions) and keep SEC’s sign.
+
+```bash
+uv run --env-file .env finmcp-eval fact --ticker [ticker] --metric revenue --fiscal-year [fiscal year]
+```
+
+The layout below uses placeholders; it is not real output.
+
+```text
+REPORTED FACT
+Metric        Total revenue / net sales (revenue)
+Company       [company name] · [ticker] · CIK [cik]
+Fiscal year   [fiscal year]
+Period        [period start] to [period end]
+Value         [reported value] [unit]
+Source        SEC filing [form] / [accession], filed [filing date]
+Selection     [brief reason this fact matched]
+Confidence    [high or medium]
+XBRL tag      us-gaap:[tag]
+Filing index  [SEC filing index link]
+Data          [SEC Company Facts link]
+```
+
+Balance-sheet figures show `Period  Balance at [period end]`. When the filings disagree, no value is
+chosen:
+
+```text
+AMBIGUOUS FACT
+More than one annual fact matched this metric and period.
+Review the listed filing periods before grading this answer.
+
+Metric        [metric description] ([metric])
+...
+CANDIDATES
+Period                                     Value  Unit  Form    Filed          Accession
+[period start] to [period end]  [reported value]  USD   10-K    [filing date]  [accession]
+[period start] to [period end]  [reported value]  USD   10-K/A  [filing date]  [accession]
+```
+
+`MISSING FACT` lists the tags tried and the fiscal years that do exist. `ERROR` gives the reason, for
+example that SEC could not be reached. `fact` exits with 0 for a reported fact, 1 for ambiguous or
+missing, and 2 for an error. Add `--json` for the raw tool result.
+
+## Reading the output
+
+Every status is a word, so the output reads the same in any terminal, in a log file and with color off.
+`fact` prints one fact block, `coverage` prints one line per lookup with its marker, `run` ends with a
+`FINMCP EVAL · RUN` block that counts answers per mode, and `summarize` prints the run summary below.
+
+| Marker | Meaning |
+| --- | --- |
+| `OK` | One fact matched; its value, period and filing are shown. |
+| `AMBIGUOUS` | Several facts matched and disagree; no value was chosen. Check the filings before grading. |
+| `MISSING` | No 10-K fact matched the metric and fiscal year, or the metric is not supported. |
+| `ERROR` | The lookup or the model call failed; the message says why. |
+| `WARNING` | Something to check, such as a question file without exactly 30 rows. |
+
+Answer status in a run is `Complete` (the reply has a `FINAL ANSWER` line), `No final answer` or
+`Error`. It says nothing about whether the answer is right; only your manual grade does, and it reads
+`Pending` until you grade it.
+
+Color is a light extra: section titles in muted teal (#477A78), `AMBIGUOUS` in brass (#B18A50), and
+`WARNING`, `MISSING` and `ERROR` in muted rust (#A65343). Labels and values keep your terminal’s own
+text color. Color is used only when writing to a terminal. Set `NO_COLOR=1` to turn it off, or
+`FORCE_COLOR=1` to keep it when piping.
 
 ## Project layout
 
@@ -39,9 +121,11 @@ Model: ____ · Model version: ____ · Run date: ____ · Grader(s): ____ · Quest
 finmcp-eval/
 ├── README.md
 ├── GRADING.md                 # the grading rubric; written before any grading
-├── pyproject.toml             # dependencies (mcp pinned to 2.3.0) and the two CLI commands
+├── pyproject.toml             # dependencies (mcp 2.3.0, streamlit 1.68.0 pinned) and the commands
 ├── uv.lock                    # exact resolved versions
 ├── .env.example               # placeholder settings; copy to .env
+├── .streamlit/config.toml     # the app: 127.0.0.1 only, usage statistics off, colors and the bundled fonts
+├── docs/images/               # app pictures on made-up preview data
 ├── data/
 │   ├── questions_template.csv # header only
 │   └── questions.csv          # your questions (currently 2 used for the first live check)
@@ -56,15 +140,21 @@ finmcp-eval/
 │   ├── backends.py            # Gemini, plus an optional local Ollama backend
 │   ├── agent.py               # model <-> MCP adapter, tool loop, FINAL ANSWER parsing
 │   ├── questions.py           # question CSV schema and validation
-│   ├── evaluate.py            # the `finmcp-eval` command: validate, run (with resume)
-│   ├── grading.py             # blind grading export/merge and the summary
+│   ├── app.py                 # the local app (`finmcp-app`): Questions, Runs, Evidence screens
+│   ├── static/fonts/          # IBM Plex Sans and Mono (WOFF2, SIL Open Font License), served by the app
+│   ├── workbench.py           # the app's logic without the browser: upload checks, runs, evidence, grades
+│   ├── evaluate.py            # the `finmcp-eval` command: validate, fact, run (with resume)
+│   ├── grading.py             # blind grading export/merge and the run summary (terminal and Markdown)
+│   ├── display.py             # plain-text layout for the terminal: fact blocks, tables, markers
 │   ├── prepare.py             # draft the question list from FinanceBench; XBRL coverage check
 │   └── config.py              # settings from environment variables
-└── tests/                     # pytest; no network, credentials or real model calls
+└── tests/                     # pytest; no network, credentials or real model calls (app included)
 ```
 
 The file names differ a little from the original plan (`server.py` rather than `mcp_server.py`, and so
-on) because this repository already had a working first version with these names.
+on) because this repository already had a working first version with these names. The app's spec
+named `evaluation.py` and `storage.py`; that work lives in the existing `evaluate.py` and `grading.py`,
+plus `workbench.py` for what only the app needs.
 
 ## Prerequisites
 
@@ -92,11 +182,115 @@ cp .env.example .env          # Windows PowerShell: Copy-Item .env.example .env
 Edit `.env` and set `GEMINI_API_KEY`, `SEC_CONTACT_NAME` and `SEC_CONTACT_EMAIL`. Every command below
 uses `uv run --env-file .env ...`, so these are read from `.env` without any extra library.
 
+## The local app
+
+```bash
+uv run --env-file .env finmcp-app
+```
+
+Then open <http://127.0.0.1:8501>. Run it from the project folder, so it finds `.streamlit/config.toml`,
+`data/` and `results/`. It serves on `127.0.0.1` only and refuses to start its screens on any other
+address; it has no login, so do not change that. Press Ctrl+C in the terminal to stop it.
+It uses IBM Plex Sans and IBM Plex Mono, bundled in `src/finmcp_eval/static/fonts/` (SIL Open
+Font License) and served by the app itself, so it loads no fonts from the internet.
+(`uv run --env-file .env streamlit run src/finmcp_eval/app.py` does the same.)
+
+**Questions.** Upload your question CSV (columns as in `data/questions_template.csv`, at most 1 MB),
+or pick a CSV already in `data/`. The app lists any problem by row number (missing columns, blank
+question text, duplicate IDs, invalid fiscal years, unsupported question types, and so on) and runs
+nothing from a file with problems. An upload stays in memory; **Save a copy to the data folder**
+writes it to `data/questions-<date>-<time>.csv` and never overwrites a file. Search and filter the
+list on the left, and click a row (or use **Previous** and **Next**) to open a question on the right.
+The correct answer sits in a closed **Reference answer** panel for you; it is never sent to the model.
+
+**Runs.** The screens are laid out as a review desk: the question list stays on the left and the
+open question fills the right, so you always see where you are and what is left. The question you
+open stays open when you switch screens.
+
+The top row of Runs holds the two scores, the answers graded, the view (**Side by side** or **Blind
+grading**), **Run details** (the run picker, model, and per-mode counts) and **New comparison**.
+
+The **New comparison** panel (it opens by itself when there are no runs or one is running) shows whether the Gemini key, model, SEC contact and settings
+are set (never their values). **Run comparison** runs every question in Model alone mode, then With
+MCP tools mode, one request at a time, with the same model and settings. Each answer is saved to a new
+file in `results/` as soon as it arrives, so nothing finished is lost if a request fails. Set
+**Questions to run** to a small number for a first trial. While it runs you see the mode and
+"Question 8 of 30"; **Stop after this question** stops cleanly. Only one run can happen at a time:
+refreshing the page or opening a second tab shows the same run instead of starting another.
+
+Pick a run under **Run details** to reopen it. If it stopped early or has error rows, load the same
+question CSV and press **Resume this run** (the CLI's resume, with the same rules: same model and
+settings, same question text).
+
+**Grading.** Grade from **Blind grading** first: it shows every answer in a shuffled order without
+saying which mode gave it, as the CLI grading sheet does. While you grade there, the per-mode scores
+and counts are hidden too (also inside **Run details**), since they would change with each grade and
+give the mode away; only the total ("6 of 60 answers graded") shows.
+
+Then use **Side by side**, the review desk. The list on the left shows each question in full, and
+under it the grade in both modes and what the SEC lookup found for the tools answer (`OK`,
+`AMBIGUOUS`, `MISSING` or `ERROR`); click a row to open it. It can be cut to **To grade** or
+**Evidence flags**. The right side shows the question, the reference
+answer, and both answers next to each other, each with its tool-call count. Under the tools answer is
+one line per tool call (status, metric, value); **Source** opens that call in full in a pop-up, and
+**Open the evidence** goes to the Evidence screen.
+
+Grading is one click:
+
+- Each answer has four grade buttons: **Correct**, **Incorrect**, **Partial** and **No answer**. A
+  click saves at once (only `manual_grade` and `grader_notes` in that run's CSV change). Clicking the
+  same grade again clears it.
+- Once both answers to a question are graded, the desk moves on to the next question still to grade.
+  A line says what was saved, with **Undo**.
+- **Note**: tap a quick note (Right value, Wrong year, Wrong units, Rounding) or type your own; it is
+  saved as soon as you press Enter or leave the box, and the grade is kept.
+- Under each answer, a small line gives the gap to the reference, such as "4.9% below the reference"
+  or "Matches the reference". It appears only when both hold exactly one number with units that can
+  be read safely (percent with percent; thousands, millions and billions converted; the same currency),
+  and says nothing otherwise. It is a hint for you; it never sets or suggests a grade, and the
+  1% tolerance in [GRADING.md](GRADING.md) is still applied by you.
+
+Keys (they do nothing while you are typing in a box):
+
+| Key | What it does |
+| --- | --- |
+| `1` `2` `3` `4` | Correct, Incorrect, Partial, No answer, for the answer still to grade (Model alone once both are graded); the numbers show on those buttons |
+| `←` `→` | Previous and next question (previous and next answer in blind grading) |
+| `N` | Next question with an answer still to grade |
+| `U` | Undo the last grade |
+| `E` | Open the evidence for the open question |
+| `Esc` | Close the source pop-up |
+
+Grading is locked while that run is still writing. Each mode's score reads `— / 30` until every
+answer in the mode is graded; the app draws no chart.
+
+![The review desk on made-up preview data](docs/images/app-review-desk.png)
+*The review desk, on made-up preview data (Test Corp, Sample Co, Example Inc are not real companies,
+and these are not results).*
+
+![Blind grading on made-up preview data](docs/images/app-blind-grading.png)
+*Blind grading, on the same made-up data: one answer at a time, with no mode, tool calls or per-mode
+scores shown.*
+
+**Evidence.** The list marks each question's worst tool result. For any answer, a table gives one
+line per MCP tool call, and below it each call in full: what the model asked for, and what came back,
+marked **Selected fact**, **Ambiguous match**, **Missing data**, **Tool error** or **Calculated**. A
+selected fact shows the metric, value (SEC's sign and units, not rescaled), unit, fiscal year and
+period, filing form and date, XBRL tag, accession number, why it was chosen, and links to the filing
+on EDGAR.
+
+**Before drawing any conclusion** you need to: choose the 30 questions (see "Selecting the 30
+questions"), set the Gemini key and SEC contact in `.env`, run the comparison, and grade every answer
+by hand. The app shows no score until then.
+
 ## Commands
 
 ```bash
 # Tests (no network, no credentials needed)
 uv run pytest
+
+# The local app, on http://127.0.0.1:8501 (see "The local app")
+uv run --env-file .env finmcp-app
 
 # Start the MCP server on stdio. It waits for an MCP client; the evaluation normally starts it for
 # you. Press Ctrl+C to stop.
@@ -113,6 +307,9 @@ npx @modelcontextprotocol/inspector@2.12.0 --cli uv run --env-file .env finmcp-s
 
 # Check the question file (stops on any problem and names the row)
 uv run finmcp-eval validate --questions data/questions.csv
+
+# Look up one figure and see where it came from (see "Check a figure")
+uv run --env-file .env finmcp-eval fact --ticker MMM --metric capital_expenditures --fiscal-year 2018
 
 # XBRL coverage of the chosen questions (uses the metadata columns, not the model)
 uv run --env-file .env finmcp-eval coverage --questions data/questions.csv --out results/coverage.csv
@@ -131,8 +328,9 @@ uv run finmcp-eval export-grading results/run1.csv
 #   -> grade results/run1.grading.csv (do not open results/run1.grading-key.csv)
 uv run finmcp-eval merge-grades results/run1.csv
 
-# Summary: counts per mode, paired table, tool use, coverage
-uv run finmcp-eval summarize results/run1.csv --coverage results/coverage.csv
+# Summary: scores per mode (pending until graded), paired table, tool use, coverage.
+# --markdown also writes the summary as a Markdown file, baseline and tools side by side.
+uv run finmcp-eval summarize results/run1.csv --coverage results/coverage.csv --markdown results/run1.summary.md
 ```
 
 In PowerShell, replace the trailing `\` line continuations with a backtick (`` ` ``), or put the command
@@ -288,15 +486,51 @@ tool_results, error, error_message, latency_seconds, manual_grade, grader_notes`
 
 ## Grading and reading the results
 
-The rubric is in [GRADING.md](GRADING.md); grades are `correct`, `incorrect` and `no_answer`.
+The rubric is in [GRADING.md](GRADING.md); grades are `correct`, `incorrect`, `partial` and
+`no_answer` (only `correct` counts toward the score). The app's grade buttons write the same values,
+and its quick notes go into `grader_notes` as plain text (for example `Wrong year; Rounding`).
 `export-grading` writes a shuffled sheet with `grading_id`, `question_id`, `question`,
 `correct_answer`, `answer_unit`, `final_answer` and a generic `run_note`, and no mode or tool columns.
 The key that maps each `grading_id` back to its row is a separate file; leave it closed until you are
 done. `merge-grades` checks every grade and changes nothing if any is invalid.
 
-`summarize` counts grades per mode (ungraded rows are left out and counted separately), prints the
-paired table across the same questions, how often tools mode actually used a tool, and the XBRL
-coverage line.
+`summarize` prints the run summary. Each mode’s score reads `— / 30` until every answer in that mode
+is graded. The layout below uses placeholders; it is not real output.
+
+```text
+FINMCP EVAL · RUN SUMMARY
+
+Model alone           — / 30   [n] of 30 answers not graded yet
+Model with MCP tools  — / 30   [n] of 30 answers not graded yet
+
+Scores are pending until every answer is hand-graded.
+
+GRADES
+                Model alone  Model with MCP tools
+Correct                 [n]                   [n]
+Incorrect               [n]                   [n]
+Partial                 [n]                   [n]
+No answer               [n]                   [n]
+Not graded yet          [n]                   [n]
+Run errors              [n]                   [n]
+
+RUN
+Run ID        [run id]
+Model         gemini · [model] · [model version]
+Results       results/run1.csv
+Tool use      Tools mode called a tool on [n] of [n] questions ([n] calls in all).
+
+QUESTIONS
+Question  Mode        Answer status    Manual grade
+[ID]      Baseline    Complete         Pending
+[ID]      With tools  Complete         Pending
+```
+
+Once both modes have grades, a paired table follows the grades (see below). With `--markdown`, the same
+summary is written as a Markdown file: a score table with the two modes side by side, the paired
+table, a question-by-question table with each mode’s final answer and grade next to each other, and
+the run details. That table shows which mode gave each answer, so read it only after grading from the
+blind sheet.
 
 With 30 questions, a difference of 2 or 3 correct answers between the modes is likely noise. The
 paired table's off-diagonal cells (questions only one mode got right) are what matter. The summary
@@ -382,5 +616,12 @@ Do not compare a Gemini baseline with an Ollama tools run.
   honoring `Retry-After` up to 60 s).
 - **Atomic writes:** cache files, the results file on resume, and merged grades are written to a temp
   file and then swapped in with `os.replace`.
+- **The local app:** Streamlit is bound to `127.0.0.1` in `.streamlit/config.toml` and by
+  `finmcp-app`, and the app stops if it finds any other address. Streamlit's usage statistics are off.
+  Keys stay in the Python process: the page shows only whether a setting is set. Uploads are capped at
+  1 MB, checked as UTF-8 CSV, kept in memory, and never used as a file path; saved copies, results and
+  the cache use names the app chooses. Question text and model output are escaped before display. A
+  run happens in one background thread per app process, so a rerun, refresh or second tab cannot start
+  a second evaluation, and grades cannot be saved to a file that a run is still writing.
 - **Data sent to Gemini:** only public benchmark questions and public SEC data. Do not put
   confidential or private information in the question file.

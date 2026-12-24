@@ -1,9 +1,12 @@
 """Blind manual grading and the summary. See GRADING.md for the rubric.
 
 1. `export-grading` writes a shuffled sheet with no mode or tool columns, plus a separate key file.
-2. You fill in `manual_grade` (correct / incorrect / no_answer) in the sheet, without opening the key.
+2. You fill in `manual_grade` (correct / incorrect / partial / no_answer) in the sheet, without opening the key.
 3. `merge-grades` copies the grades back into the results CSV using the key.
-4. `summarize` counts grades per mode and prints the paired table.
+4. `summarize` prints the run summary (scores stay pending until every answer is graded) and can
+   write the same summary as Markdown, with baseline and tools side by side.
+
+The local app (`finmcp-app`) grades one answer at a time with `save_grade`.
 """
 
 from __future__ import annotations
@@ -11,12 +14,16 @@ from __future__ import annotations
 import csv
 import math
 import random
+import sys
 from collections import Counter
 from pathlib import Path
+from typing import Any
 
-from .evaluate import read_results, write_results_atomic
+from .display import Style, field, table
+from .evaluate import MODE_LABELS, answer_status, csv_safe, read_results, write_results_atomic
 
-GRADES = ("correct", "incorrect", "no_answer")
+GRADES = ("correct", "incorrect", "partial", "no_answer")
+MAX_NOTES_CHARS = 1000
 SHEET_COLUMNS = (
     "grading_id",
     "question_id",
@@ -119,6 +126,27 @@ def merge_grades(results: Path, sheet: Path | None = None, key: Path | None = No
     return 0
 
 
+def save_grade(results: Path, run_id: str, question_id: str, mode: str, grade: str, notes: str) -> None:
+    """Set one row's manual_grade and grader_notes. Every other column is left exactly as it was.
+
+    `grade` is one of GRADES, or "" for not graded. Do not call this while a run is still writing
+    to the same file: the atomic rewrite would cut it off from the running writer.
+    """
+    grade = grade.strip().lower()
+    if grade and grade not in GRADES:
+        raise GradingError(f"grade must be one of {GRADES} or blank")
+    notes = " ".join(notes.split())  # One line, so the CSV stays easy to read in a spreadsheet.
+    if len(notes) > MAX_NOTES_CHARS:
+        raise GradingError(f"grader notes are longer than {MAX_NOTES_CHARS} characters")
+    rows = read_results(results)
+    matches = [r for r in rows if (r["run_id"], r["question_id"], r["mode"]) == (run_id, question_id, mode)]
+    if len(matches) != 1:
+        raise GradingError(f"expected one row for {question_id} ({mode}) in {results.name}, found {len(matches)}")
+    matches[0]["manual_grade"] = grade
+    matches[0]["grader_notes"] = csv_safe(notes)
+    write_results_atomic(results, rows)
+
+
 def mcnemar_exact_p(b: int, c: int) -> float:
     """Two-sided exact McNemar test: a binomial test on the discordant pairs."""
     n = b + c
@@ -128,7 +156,16 @@ def mcnemar_exact_p(b: int, c: int) -> float:
     return min(1.0, 2 * tail)
 
 
-def summarize(results: Path, coverage: Path | None = None) -> int:
+MODE_HEADINGS = {"baseline": "Model alone", "tools": "Model with MCP tools"}
+GRADE_LABELS = {"correct": "Correct", "incorrect": "Incorrect", "partial": "Partial", "no_answer": "No answer", "": "Pending"}
+PENDING_NOTE = "Scores are pending until every answer is hand-graded."
+BLIND_NOTE = (
+    "This table shows which mode gave each answer. Grade from the blind sheet "
+    "(`finmcp-eval export-grading`) before reading it."
+)
+
+
+def summarize(results: Path, coverage: Path | None = None, *, markdown: Path | None = None) -> int:
     rows = read_results(results)
     bad = [r for r in rows if r["manual_grade"].strip() and r["manual_grade"].strip().lower() not in GRADES]
     if bad:
@@ -136,49 +173,235 @@ def summarize(results: Path, coverage: Path | None = None) -> int:
     dupes = [k for k, n in Counter((r["question_id"], r["mode"]) for r in rows).items() if n > 1]
     if dupes:
         raise GradingError(f"{results} has more than one row for {dupes[:3]}")
+    summary = build_summary(rows, results, coverage_line(coverage) if coverage else None)
+    print(terminal_summary(summary, Style.for_stream(sys.stdout)))
+    if markdown:
+        markdown.parent.mkdir(parents=True, exist_ok=True)
+        markdown.write_text(markdown_summary(summary), encoding="utf-8")
+        print(f"\nMarkdown summary: {markdown}")
+    return 0
 
+
+def build_summary(rows: list[dict[str, str]], results: Path, coverage_text: str | None = None) -> dict[str, Any]:
+    """Every number the terminal and Markdown summaries show, computed once."""
     grade = {(r["question_id"], r["mode"]): r["manual_grade"].strip().lower() for r in rows}
-    labels = {"baseline": "Model alone (baseline)", "tools": "Model with MCP tools"}
-    print("| Setup | Correct | Incorrect | No answer | Graded | Ungraded |")
-    print("| --- | ---: | ---: | ---: | ---: | ---: |")
+    modes: dict[str, dict[str, Any]] = {}
     for mode in ("baseline", "tools"):
-        gs = [g for (q, m), g in grade.items() if m == mode]
-        if not gs:
+        mode_rows = [r for r in rows if r["mode"] == mode]
+        if not mode_rows:
             continue
-        c = Counter(gs)
-        graded = sum(c[g] for g in GRADES)
-        print(
-            f"| {labels[mode]} | {c['correct']} / {graded} | {c['incorrect']} | {c['no_answer']} | "
-            f"{graded} | {c['']} |"
-        )
-    print("\nUngraded rows are left out of every count above.")
+        c = Counter(r["manual_grade"].strip().lower() for r in mode_rows)
+        ok_rows = [r for r in mode_rows if not r["error"]]
+        modes[mode] = {
+            "total": len(mode_rows),
+            "correct": c["correct"],
+            "incorrect": c["incorrect"],
+            "partial": c["partial"],
+            "no_answer": c["no_answer"],
+            "ungraded": c[""],
+            "errors": sum(bool(r["error"]) for r in mode_rows),
+            "used_tools": sum(r["used_tools"] == "true" for r in ok_rows),
+            "tool_calls": sum(int(r["num_tool_calls"] or 0) for r in ok_rows),
+            "answered": len(ok_rows),
+        }
 
+    paired = None
     both = sorted(q for (q, m), g in grade.items() if m == "baseline" and g and grade.get((q, "tools")))
     if both:
         cell = Counter((grade[(q, "baseline")] == "correct", grade[(q, "tools")] == "correct") for q in both)
         b, c = cell[(True, False)], cell[(False, True)]
-        print(f"\nPaired table ({len(both)} questions graded in both modes):\n")
-        print("| | Tools correct | Tools not correct |")
-        print("| --- | ---: | ---: |")
-        print(f"| Baseline correct | {cell[(True, True)]} | {b} |")
-        print(f"| Baseline not correct | {c} | {cell[(False, False)]} |")
-        print(
-            f"\nThe off-diagonal cells are what matter: tools fixed {c} and broke {b}. "
-            f"Exact McNemar p = {mcnemar_exact_p(b, c):.3f} (a note, not the headline; with 30 questions "
-            "a difference of 2 or 3 is likely noise)."
-        )
+        paired = {
+            "n": len(both),
+            "both": cell[(True, True)],
+            "baseline_only": b,
+            "tools_only": c,
+            "neither": cell[(False, False)],
+            "p": mcnemar_exact_p(b, c),
+        }
 
-    tool_rows = [r for r in rows if r["mode"] == "tools" and not r["error"]]
-    if tool_rows:
-        used = sum(r["used_tools"] == "true" for r in tool_rows)
-        calls = sum(int(r["num_tool_calls"] or 0) for r in tool_rows)
-        print(f"\nTool use: tools mode called a tool on {used} of {len(tool_rows)} questions ({calls} calls in all).")
-    errors = sum(bool(r["error"]) for r in rows)
+    by_question: dict[str, dict[str, dict[str, str]]] = {}
+    for r in rows:
+        by_question.setdefault(r["question_id"], {})[r["mode"]] = r
+    first = rows[0] if rows else {}
+    return {
+        "results": results,
+        "modes": modes,
+        "paired": paired,
+        "questions": by_question,
+        "pending": any(m["ungraded"] for m in modes.values()),
+        "run": {
+            "run_id": first.get("run_id", ""),
+            "backend": first.get("backend", ""),
+            "model": first.get("model", ""),
+            "model_version": first.get("model_version", ""),
+            "settings": first.get("settings", ""),
+            "run_date": first.get("run_date", ""),
+        },
+        "coverage": coverage_text,
+    }
+
+
+def score(m: dict[str, Any]) -> str:
+    """`correct / total` once every answer in the mode is graded; a dash until then."""
+    return f"{'—' if m['ungraded'] else m['correct']} / {m['total']}"
+
+
+def _paired_sentence(p: dict[str, Any]) -> str:
+    return (
+        f"Tools fixed {p['tools_only']} and broke {p['baseline_only']}. "
+        f"Exact McNemar p = {p['p']:.3f} (a note, not the headline; with 30 questions "
+        "a difference of 2 or 3 is likely noise)."
+    )
+
+
+def _tool_use_sentence(m: dict[str, Any]) -> str:
+    return (
+        f"Tools mode called a tool on {m['used_tools']} of {m['answered']} questions "
+        f"({m['tool_calls']} calls in all)."
+    )
+
+
+def terminal_summary(summary: dict[str, Any], style: Style) -> str:
+    modes, run = summary["modes"], summary["run"]
+    heads = [MODE_HEADINGS[m] for m in modes]
+    w = max((len(h) for h in heads), default=0)
+    sw = max((len(score(m)) for m in modes.values()), default=0)
+    out = [style.title("FinMCP Eval · Run summary"), ""]
+    for mode, m in modes.items():
+        note = f"   {m['ungraded']} of {m['total']} answers not graded yet" if m["ungraded"] else ""
+        out.append(f"{MODE_HEADINGS[mode].ljust(w)}  {score(m).rjust(sw)}{style.note(note)}")
+    if summary["pending"]:
+        out += ["", PENDING_NOTE]
+
+    out += ["", style.title("Grades")]
+    rows = [
+        ("Correct", *(m["correct"] for m in modes.values())),
+        ("Incorrect", *(m["incorrect"] for m in modes.values())),
+        ("Partial", *(m["partial"] for m in modes.values())),
+        ("No answer", *(m["no_answer"] for m in modes.values())),
+        ("Not graded yet", *(m["ungraded"] for m in modes.values())),
+        ("Run errors", *(m["errors"] for m in modes.values())),
+    ]
+    out.append(table(style, ("", *heads), rows, right=range(1, len(heads) + 1)))
+
+    p = summary["paired"]
+    if p:
+        out += ["", style.title(f"Paired results · {p['n']} questions graded in both modes")]
+        out.append(
+            table(
+                style,
+                ("", "Tools correct", "Tools not correct"),
+                [("Baseline correct", p["both"], p["baseline_only"]),
+                 ("Baseline not correct", p["tools_only"], p["neither"])],
+                right=(1, 2),
+            )
+        )
+        out.append(_paired_sentence(p))
+
+    out += ["", style.title("Run")]
+    model = " · ".join(x for x in (run["backend"], run["model"], run["model_version"]) if x)
+    out.append(field(style, "Run ID", run["run_id"]))
+    out.append(field(style, "Model", model))
+    out.append(field(style, "Results", summary["results"]))
+    if "tools" in modes and modes["tools"]["answered"]:
+        out.append(field(style, "Tool use", _tool_use_sentence(modes["tools"])))
+    errors = sum(m["errors"] for m in modes.values())
     if errors:
-        print(f"Rows with a run error: {errors} (rerun `finmcp-eval run` with the same --out to retry them).")
-    if coverage:
-        print(coverage_line(coverage))
-    return 0
+        out.append(field(style, "Errors", f"{errors} {'row' if errors == 1 else 'rows'}; rerun `finmcp-eval run` with the same --out to retry."))
+    if summary["coverage"]:
+        out.append(field(style, "Coverage", summary["coverage"]))
+
+    out += ["", style.title("Questions")]
+    q_rows = []
+    for qid, by_mode in summary["questions"].items():
+        for mode in modes:
+            r = by_mode.get(mode)
+            if r is not None:
+                q_rows.append((qid, MODE_LABELS[mode], answer_status(r), GRADE_LABELS[r["manual_grade"].strip().lower()]))
+    out.append(table(style, ("Question", "Mode", "Answer status", "Manual grade"), q_rows))
+    return "\n".join(out)
+
+
+def _md(text: Any, limit: int = 80) -> str:
+    """One Markdown table cell: one line, pipes escaped, long text shortened."""
+    t = " ".join(str(text).split())
+    if len(t) > limit:
+        t = t[: limit - 1].rstrip() + "…"
+    return t.replace("\\", "\\\\").replace("|", "\\|") or "—"
+
+
+def _answer_cell(r: dict[str, str] | None) -> str:
+    if r is None:
+        return "—"
+    if r["error"]:
+        return f"Error ({r['error']})"
+    return _md(r["final_answer"]) if r["final_answer"] else "No final answer"
+
+
+def markdown_summary(summary: dict[str, Any]) -> str:
+    modes, run = summary["modes"], summary["run"]
+    heads = [MODE_HEADINGS[m] for m in modes]
+    out = ["# FinMCP Eval · Run summary", ""]
+    if summary["pending"]:
+        out += [f"**{PENDING_NOTE}** A dash means the mode still has ungraded answers.", ""]
+
+    out += ["| | " + " | ".join(heads) + " |", "| --- |" + " ---: |" * len(heads)]
+    out.append("| **Score** | " + " | ".join(f"**{score(m)}**" for m in modes.values()) + " |")
+    for label, key in (("Correct", "correct"), ("Incorrect", "incorrect"), ("Partial", "partial"),
+                       ("No answer", "no_answer"),
+                       ("Not graded yet", "ungraded"), ("Run errors", "errors")):
+        out.append(f"| {label} | " + " | ".join(str(m[key]) for m in modes.values()) + " |")
+    if "tools" in modes:
+        cells = [f"{m['used_tools']} of {m['answered']}" if mode == "tools" else "—" for mode, m in modes.items()]
+        out.append("| Called a tool | " + " | ".join(cells) + " |")
+
+    p = summary["paired"]
+    if p:
+        out += [
+            "",
+            "## Paired results",
+            "",
+            f"{p['n']} questions graded in both modes.",
+            "",
+            "| | Tools correct | Tools not correct |",
+            "| --- | ---: | ---: |",
+            f"| Baseline correct | {p['both']} | {p['baseline_only']} |",
+            f"| Baseline not correct | {p['tools_only']} | {p['neither']} |",
+            "",
+            _paired_sentence(p),
+        ]
+
+    out += ["", "## Question by question", "", f"> {BLIND_NOTE}", ""]
+    cols = ["Question", "Gold answer"]
+    for mode in modes:
+        cols += [f"{MODE_LABELS[mode]}: answer", f"{MODE_LABELS[mode]}: grade"]
+    out += ["| " + " | ".join(cols) + " |", "|" + " --- |" * len(cols)]
+    for qid, by_mode in summary["questions"].items():
+        any_row = next(iter(by_mode.values()))
+        gold = any_row["correct_answer"] + (f" ({any_row['answer_unit']})" if any_row["answer_unit"] else "")
+        cells = [_md(qid), _md(gold)]
+        for mode in modes:
+            r = by_mode.get(mode)
+            cells += [_answer_cell(r), GRADE_LABELS[r["manual_grade"].strip().lower()] if r else "—"]
+        out.append("| " + " | ".join(cells) + " |")
+
+    out += ["", "## Run details", "", "| | |", "| --- | --- |"]
+    details = [
+        ("Run ID", run["run_id"]),
+        ("Backend", run["backend"]),
+        ("Model", run["model"]),
+        ("Model version", run["model_version"]),
+        ("Settings", f"`{run['settings']}`" if run["settings"] else ""),
+        ("Run date", run["run_date"]),
+        ("Results file", f"`{summary['results']}`"),
+    ]
+    if "tools" in modes and modes["tools"]["answered"]:
+        details.append(("Tool use", _tool_use_sentence(modes["tools"])))
+    if summary["coverage"]:
+        details.append(("XBRL coverage", summary["coverage"]))
+    for label, value in details:
+        out.append(f"| {label} | {value if str(value).startswith('`') else _md(value, 200)} |")
+    return "\n".join(out) + "\n"
 
 
 def coverage_line(path: Path) -> str:
