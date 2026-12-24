@@ -5,6 +5,9 @@ XBRL tools.
 
 **Trace the figure. Check the answer.**
 
+**[Try the demo](https://bdyiga.github.io/finmcp-eval/)**: click through the review desk on made-up sample data,
+with nothing to install.
+
 > **Results: pending.** No benchmark run has been completed and hand-graded yet, so nothing here says
 > whether the tools change accuracy. Scores appear only after you run the questions and grade every
 > answer yourself.
@@ -13,7 +16,7 @@ XBRL tools.
 standard reported metrics, does giving the model an SEC XBRL lookup and a calculator change how many
 it answers correctly? Results apply only to that kind of question.
 
-It runs only on your own computer. A local browser app (Streamlit, served on `127.0.0.1`) loads the
+The benchmark runs only on your own computer. A local browser app (Streamlit, served on `127.0.0.1`) loads the
 questions, runs the comparison, shows the SEC source behind each answer and records your grades. The
 same steps also work as terminal commands. Everything is saved as a CSV or Markdown file that you can
 read, diff and check.
@@ -125,6 +128,8 @@ finmcp-eval/
 ├── uv.lock                    # exact resolved versions
 ├── .env.example               # placeholder settings; copy to .env
 ├── .streamlit/config.toml     # the app: 127.0.0.1 only, usage statistics off, colors and the bundled fonts
+├── .github/workflows/pages.yml  # publishes the demo page
+├── demo/                      # the static demo for GitHub Pages, on made-up sample data
 ├── docs/images/               # app pictures on made-up preview data
 ├── data/
 │   ├── questions_template.csv # header only
@@ -155,6 +160,33 @@ The file names differ a little from the original plan (`server.py` rather than `
 on) because this repository already had a working first version with these names. The app's spec
 named `evaluation.py` and `storage.py`; that work lives in the existing `evaluate.py` and `grading.py`,
 plus `workbench.py` for what only the app needs.
+
+## Demo page
+
+<https://bdyiga.github.io/finmcp-eval/> is a static copy of the review desk for GitHub Pages. It runs no
+Python, uses no API key and sends nothing anywhere; grades you give there last until you refresh. The
+**Comparison** screen puts the model alone next to the model with MCP tools, question by question.
+
+> The companies, figures, answers and grades in the demo are made up. They are not results.
+
+`.github/workflows/pages.yml` publishes it on every change to `demo/` on `main`, once
+**Settings > Pages > Source** is set to **GitHub Actions**. To see it on your computer:
+
+```bash
+bash demo/build.sh
+python3 -m http.server 8000 --directory dist/demo   # then open http://127.0.0.1:8000
+```
+
+**Showing a real run later.** The demo reads the same CSV files as the app, so no conversion is needed.
+Once every answer in a run is graded:
+
+1. Copy the question CSV and the results CSV into `demo/data/`.
+2. In `demo/data/about.json`, set `questions` and `run` to those file names, `sample` to `false`, `label`
+   to something like `"Run of 2027-01-05"`, and remove `note` and `graded_at_start`.
+3. Delete the two `sample-` files and push to `main`.
+
+With `sample` set to `false`, the page shows your recorded grades and visitors can't change them. The
+results CSV becomes public, including the model's full answers and your notes.
 
 ## Prerequisites
 
